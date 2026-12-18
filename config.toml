@@ -1,0 +1,22 @@
+# 应用配置：修改后重启生效
+
+# 开发构建留空时使用进程内临时密钥；release 构建必须配置非空随机字符串
+[auth]
+jwt_secret = ""
+jwt_ttl_hours = 24
+
+[database]
+max_connections = 5
+url = "sqlite:leptos-template.db?mode=rwc"
+
+# 以下监听项用于 release 构建；开发构建使用 LEPTOS_SITE_ADDR
+[server]
+host = "127.0.0.1"
+http_port = 80
+https_port = 443
+
+# 生成方式见 self_signed_certs/README.md；启用前请确认文件存在
+[server.tls]
+enabled = false
+cert = "self_signed_certs/leptos-template.crt"
+key = "self_signed_certs/leptos-template.key"
