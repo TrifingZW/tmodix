@@ -1,12 +1,16 @@
 //! HTTP 中间件装配。
 
 use axum::{
-    Router,
+    Json, Router,
     extract::{DefaultBodyLimit, Request},
-    http::{HeaderValue, StatusCode, header},
+    http::{
+        HeaderValue, Method, StatusCode,
+        header::{self, AUTHORIZATION, HOST, ORIGIN},
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
+use serde_json::json;
 use tower_http::{limit::RequestBodyLimitLayer, set_header::SetResponseHeaderLayer};
 
 /// 请求体大小上限（250 MiB），用于支撑大文件请求等场景
@@ -51,6 +55,59 @@ fn cache_control(path: &str, is_html: bool) -> &'static str {
     }
 }
 
+/// 未命中的 API 路径返回 JSON 404，避免落入 HTML 错误页
+async fn api_json_not_found(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_owned();
+    let response = next.run(req).await;
+
+    if path.starts_with("/api/") && response.status() == StatusCode::NOT_FOUND {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "接口不存在" }))).into_response();
+    }
+
+    response
+}
+
+/// 为 Cookie 鉴权的状态变更请求增加同源校验
+async fn require_same_origin(req: Request, next: Next) -> Response {
+    let method = req.method().clone();
+    if !matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE)
+        || !req.uri().path().starts_with("/api/")
+    {
+        return next.run(req).await;
+    }
+
+    // Bearer 令牌调用不依赖 Cookie，不受跨站表单影响
+    let has_bearer = req
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("Bearer "));
+    if has_bearer {
+        return next.run(req).await;
+    }
+
+    let same_by_fetch_site = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("same-origin"));
+    let same_by_origin = match (
+        req.headers().get(ORIGIN).and_then(|value| value.to_str().ok()),
+        req.headers().get(HOST).and_then(|value| value.to_str().ok()),
+    ) {
+        (Some(origin), Some(host)) => origin
+            .split_once("://")
+            .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host)),
+        _ => false,
+    };
+
+    if same_by_fetch_site || same_by_origin {
+        return next.run(req).await;
+    }
+
+    (StatusCode::FORBIDDEN, Json(json!({ "error": "跨站请求被拒绝" }))).into_response()
+}
+
 /// 按路径为响应写入缓存策略
 ///
 /// 仅缓存成功响应与 304；错误响应（含不存在的 `/pkg` 资源）一律禁止缓存，
@@ -84,6 +141,8 @@ where
         .layer(DefaultBodyLimit::disable())
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(middleware::from_fn(reject_pathless_target))
+        .layer(middleware::from_fn(api_json_not_found))
+        .layer(middleware::from_fn(require_same_origin))
         .layer(middleware::from_fn(apply_cache_control))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -190,6 +249,73 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+    }
+
+    #[tokio::test]
+    async fn enforces_same_origin_for_state_changing_api_requests() {
+        let app = with_layers(Router::new().fallback(|| async { StatusCode::OK }));
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/login")
+                    .header(HOST, "example.com")
+                    .header(ORIGIN, "https://evil.test")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+
+        let same_origin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/login")
+                    .header(HOST, "example.com")
+                    .header(ORIGIN, "https://example.com")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same_origin.status(), StatusCode::OK);
+
+        let bearer = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/login")
+                    .header(AUTHORIZATION, "Bearer token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn api_not_found_returns_json() {
+        let app = with_layers(Router::new().fallback(|| async { StatusCode::NOT_FOUND }));
+        let response = app
+            .oneshot(Request::builder().uri("/api/unknown").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("application/json"))
+        );
     }
 
     #[tokio::test]

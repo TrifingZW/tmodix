@@ -26,6 +26,8 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     /// 服务器监听与 TLS 配置
     pub server: ServerConfig,
+    /// tModLoader 服务端路径与运行策略
+    pub tmodloader: TmodloaderConfig,
 }
 
 /// 认证与 JWT 会话配置
@@ -88,6 +90,143 @@ impl ServerConfig {
             .map_err(|_| AppError::Config(format!("[server].host 不是合法的 IP 地址：{host}")))?;
 
         Ok(SocketAddr::new(ip, self.listen_port()))
+    }
+}
+
+/// tModLoader 服务端配置
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmodloaderConfig {
+    /// tModLoader 安装目录
+    pub server_dir: String,
+    /// 启动程序或脚本
+    pub executable: String,
+    /// 启动参数
+    pub args: Vec<String>,
+    /// Tmodix 启动后是否自动启动服务端
+    pub auto_start: bool,
+    /// 异常退出后是否自动拉起
+    pub restart_on_crash: bool,
+    /// 连续失败重试上限，0 表示不限制
+    pub max_restart_attempts: u32,
+    /// 重试退避基数（秒）
+    pub restart_backoff_seconds: u64,
+    /// 优雅停止超时（秒）
+    pub stop_timeout_seconds: u64,
+    /// 启动就绪兜底超时（秒）
+    pub startup_timeout_seconds: u64,
+    /// 玩家列表轮询间隔（秒）
+    pub players_refresh_seconds: u64,
+    /// 服务端保留的控制台历史行数
+    pub console_buffer_lines: usize,
+}
+
+impl TmodloaderConfig {
+    /// 是否已配置服务器目录与启动程序
+    pub fn is_configured(&self) -> bool {
+        !self.server_dir.trim().is_empty() && !self.executable.trim().is_empty()
+    }
+
+    /// 解析相对路径：`server_dir` 相对配置目录，`executable` 相对 `server_dir`
+    pub fn resolve_paths(&mut self, config_dir: &Path) {
+        if !self.server_dir.trim().is_empty() {
+            let dir = resolve_path(config_dir, Path::new(self.server_dir.trim()));
+            self.server_dir = dir.to_string_lossy().into_owned();
+        }
+
+        if !self.executable.trim().is_empty() {
+            let base = if self.server_dir.trim().is_empty() {
+                config_dir.to_path_buf()
+            } else {
+                PathBuf::from(self.server_dir.trim())
+            };
+            let executable = resolve_path(&base, Path::new(self.executable.trim()));
+            self.executable = executable.to_string_lossy().into_owned();
+        }
+    }
+
+    fn validate(&self) -> Result<(), AppError> {
+        // 1) 数值边界
+        if self.restart_backoff_seconds == 0 {
+            return Err(AppError::Config(
+                "[tmodloader].restart_backoff_seconds 必须大于 0".to_string(),
+            ));
+        }
+        if self.stop_timeout_seconds == 0 {
+            return Err(AppError::Config(
+                "[tmodloader].stop_timeout_seconds 必须大于 0".to_string(),
+            ));
+        }
+        if self.startup_timeout_seconds == 0 {
+            return Err(AppError::Config(
+                "[tmodloader].startup_timeout_seconds 必须大于 0".to_string(),
+            ));
+        }
+        if self.players_refresh_seconds == 0 {
+            return Err(AppError::Config(
+                "[tmodloader].players_refresh_seconds 必须大于 0".to_string(),
+            ));
+        }
+        if self.console_buffer_lines == 0 {
+            return Err(AppError::Config(
+                "[tmodloader].console_buffer_lines 必须大于 0".to_string(),
+            ));
+        }
+
+        for arg in &self.args {
+            if arg.chars().any(char::is_control) {
+                return Err(AppError::Config("[tmodloader].args 不能包含控制字符".to_string()));
+            }
+        }
+
+        // 2) 留空视为未配置
+        if self.server_dir.trim().is_empty() && self.executable.trim().is_empty() {
+            return Ok(());
+        }
+
+        // 3) 路径完整性
+        if self.server_dir.trim().is_empty() {
+            return Err(AppError::Config("[tmodloader].server_dir 不能为空".to_string()));
+        }
+        if self.executable.trim().is_empty() {
+            return Err(AppError::Config("[tmodloader].executable 不能为空".to_string()));
+        }
+
+        let dir = Path::new(self.server_dir.trim());
+        if !dir.is_dir() {
+            return Err(AppError::Config(format!(
+                "[tmodloader].server_dir 不存在或不是目录：{}",
+                dir.display()
+            )));
+        }
+
+        let executable = Path::new(self.executable.trim());
+        if !executable.is_file() {
+            return Err(AppError::Config(format!(
+                "[tmodloader].executable 不存在或不是文件：{}",
+                executable.display()
+            )));
+        }
+
+        Ok(())
+    }
+}
+
+impl Default for TmodloaderConfig {
+    fn default() -> Self {
+        Self {
+            server_dir: String::new(),
+            executable: String::new(),
+            args: Vec::new(),
+            auto_start: false,
+            restart_on_crash: true,
+            max_restart_attempts: 3,
+            restart_backoff_seconds: 5,
+            stop_timeout_seconds: 15,
+            startup_timeout_seconds: 30,
+            players_refresh_seconds: 10,
+            console_buffer_lines: 2000,
+        }
     }
 }
 
@@ -168,8 +307,9 @@ impl AppConfig {
             return Ok(config);
         }
 
-        // 2) 解析已有配置
-        let config: Self = Self::parse(&Self::read(path)?, path)?;
+        // 2) 解析已有配置并解析 tModLoader 相对路径
+        let mut config: Self = Self::parse(&Self::read(path)?, path)?;
+        config.resolve_paths(path);
 
         // 3) 缺少密钥时：开发环境使用临时密钥；release 环境拒绝启动
         let config = if config.auth.jwt_secret.trim().is_empty() {
@@ -214,6 +354,8 @@ impl AppConfig {
         if self.database.max_connections == 0 {
             return Err(AppError::Config("[database].max_connections 必须大于 0".to_string()));
         }
+
+        self.tmodloader.validate()?;
 
         // 1) 监听地址与端口
         self.server.listen_addr()?;
@@ -284,6 +426,28 @@ impl AppConfig {
     }
 }
 
+impl AppConfig {
+    fn resolve_paths(&mut self, config_path: &Path) {
+        let parent = config_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let base = fs::canonicalize(parent)
+            .or_else(|_| env::current_dir().map(|cwd| cwd.join(parent)))
+            .unwrap_or_else(|_| parent.to_path_buf());
+        self.tmodloader.resolve_paths(&base);
+    }
+}
+
+/// 将相对路径解析为基于指定目录的路径
+fn resolve_path(base: &Path, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
 /// 生成 64 位十六进制随机密钥
 fn generate_secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
@@ -306,6 +470,7 @@ mod tests {
         assert_eq!(parsed.database, DatabaseConfig::default());
         assert_eq!(parsed.server, ServerConfig::default());
         assert_eq!(parsed.auth, AuthConfig::default());
+        assert_eq!(parsed.tmodloader, TmodloaderConfig::default());
     }
 
     #[test]
@@ -388,5 +553,65 @@ mod tests {
         config.server.tls.cert = "missing.crt".to_string();
         config.server.tls.key = "missing.key".to_string();
         assert!(matches!(config.validate(), Err(AppError::Config(_))));
+    }
+
+    #[test]
+    fn rejects_invalid_tmodloader_settings() {
+        let mut config = AppConfig::default();
+        config.tmodloader.stop_timeout_seconds = 0;
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+
+        let mut config = AppConfig::default();
+        config.tmodloader.console_buffer_lines = 0;
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+
+        let mut config = AppConfig::default();
+        config.tmodloader.server_dir = "missing-dir".to_string();
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+
+        let mut config = AppConfig::default();
+        config.tmodloader.args = vec!["bad\narg".to_string()];
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+    }
+
+    #[test]
+    fn rejects_missing_tmodloader_files() {
+        let mut config = AppConfig::default();
+        let dir = env::temp_dir().join(format!("tmodix-dir-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        config.tmodloader.server_dir = dir.to_string_lossy().into_owned();
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+
+        config.tmodloader.executable = dir.join("missing.exe").to_string_lossy().into_owned();
+        assert!(matches!(config.validate(), Err(AppError::Config(_))));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resolves_relative_tmodloader_paths_from_config_dir() {
+        let root = env::temp_dir().join(format!("tmodix-config-{}", Uuid::new_v4()));
+        let server_dir = root.join("server");
+        fs::create_dir_all(&server_dir).unwrap();
+        fs::write(server_dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+
+        let path = root.join("config.toml");
+        let mut config = AppConfig::default();
+        config.auth.jwt_secret = generate_secret();
+        config.tmodloader.server_dir = "server".to_string();
+        config.tmodloader.executable = "run.sh".to_string();
+        config.save_to(&path).unwrap();
+
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert!(Path::new(&loaded.tmodloader.server_dir).is_absolute());
+        assert!(Path::new(&loaded.tmodloader.server_dir).is_dir());
+        assert!(Path::new(&loaded.tmodloader.executable).is_file());
+        assert_eq!(
+            fs::canonicalize(Path::new(&loaded.tmodloader.executable)).unwrap(),
+            fs::canonicalize(server_dir.join("run.sh")).unwrap()
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

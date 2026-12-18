@@ -41,7 +41,17 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 
 # 异步运行时
-tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { version = "1.54.2", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
 
 # 日志与追踪
 tracing = "0.1.44"
@@ -75,6 +85,23 @@ toml = "1.2.3"
 # Error
 anyhow = "1.0.105"
 thiserror = "2.0.21"
+
+# 流与浏览器绑定
+futures-util = "0.3.34"
+send_wrapper = "0.6.0"
+web-sys = { version = "0.3.107", features = [
+    "Element",
+    "Event",
+    "EventSource",
+    "EventTarget",
+    "HtmlDivElement",
+    "HtmlElement",
+    "MessageEvent",
+    "Window",
+] }
+
+# 平台进程清理
+libc = "0.2.191"
 
 # 其他工具
 time = { version = "0.3.55", features = [

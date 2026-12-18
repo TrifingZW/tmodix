@@ -1,3 +1,9 @@
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 use axum::http::{HeaderValue, header::SET_COOKIE};
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use domain::DomainError;
@@ -10,6 +16,25 @@ use crate::{
     error::AppError,
 };
 
+/// 登录失败窗口（秒）
+const LOGIN_WINDOW_SECONDS: i64 = 60;
+/// 窗口内允许的最大失败次数
+const MAX_LOGIN_FAILURES: u32 = 5;
+/// 触发节流后的锁定时间（秒）
+const LOGIN_LOCK_SECONDS: i64 = 60;
+/// 节流表最大条目数
+const MAX_THROTTLE_ENTRIES: usize = 1024;
+
+#[derive(Default)]
+struct AttemptState {
+    window_started_at: i64,
+    failures: u32,
+    blocked_until: i64,
+}
+
+static LOGIN_ATTEMPTS: LazyLock<Mutex<HashMap<String, AttemptState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// 校验凭据、签发令牌并写入会话 Cookie
 pub async fn login(username: &str, password: &str) -> Result<(), AppError> {
     // 1) 拒绝空凭据
@@ -18,11 +43,16 @@ pub async fn login(username: &str, password: &str) -> Result<(), AppError> {
         return Err(DomainError::MissingCredentials.into());
     }
 
-    // 2) 校验用户与密码
+    // 2) 基础失败节流，避免暴力尝试
+    let key = username.to_ascii_lowercase();
+    check_login_throttle(&key)?;
+
+    // 3) 校验用户与密码
     let state = context::state()?;
-    let user = db::user::find_by_username(&state.pool, username)
-        .await?
-        .ok_or(DomainError::WrongCredentials)?;
+    let Some(user) = db::user::find_by_username(&state.pool, username).await? else {
+        record_login_failure(&key);
+        return Err(DomainError::WrongCredentials.into());
+    };
 
     // Argon2 校验为 CPU 密集型操作，移出异步运行时
     let candidate = password.to_string();
@@ -31,15 +61,17 @@ pub async fn login(username: &str, password: &str) -> Result<(), AppError> {
         .await
         .map_err(|error| AppError::Internal(format!("密码校验任务失败：{error}")))?;
     if !valid {
+        record_login_failure(&key);
         return Err(DomainError::WrongCredentials.into());
     }
+    clear_login_failures(&key);
 
-    // 3) 依据配置的有效期签发令牌
+    // 4) 依据配置的有效期签发令牌
     let ttl = token_ttl(state.config.auth.jwt_ttl_hours);
     let claims = Claims::for_user(&user, ttl, OffsetDateTime::now_utc());
     let token = state.keys.encode(&claims)?;
 
-    // 4) 写入会话 Cookie
+    // 5) 写入会话 Cookie
     let cookie = Cookie::build((SESSION_COOKIE, token))
         .http_only(true)
         .max_age(ttl)
@@ -62,6 +94,59 @@ pub fn logout() -> Result<(), AppError> {
         .build();
 
     set_cookie(&context::response_options()?, &cookie)
+}
+
+fn check_login_throttle(key: &str) -> Result<(), AppError> {
+    let now = unix_now();
+    let mut attempts = LOGIN_ATTEMPTS.lock().unwrap_or_else(|error| error.into_inner());
+
+    if let Some(state) = attempts.get_mut(key) {
+        if state.blocked_until > now {
+            return Err(DomainError::RateLimited.into());
+        }
+        if now.saturating_sub(state.window_started_at) >= LOGIN_WINDOW_SECONDS {
+            state.failures = 0;
+            state.window_started_at = now;
+        }
+    }
+
+    Ok(())
+}
+
+fn record_login_failure(key: &str) {
+    let now = unix_now();
+    let mut attempts = LOGIN_ATTEMPTS.lock().unwrap_or_else(|error| error.into_inner());
+
+    if attempts.len() >= MAX_THROTTLE_ENTRIES && !attempts.contains_key(key) {
+        attempts.retain(|_, state| state.blocked_until > now);
+    }
+
+    let state = attempts.entry(key.to_string()).or_insert_with(|| AttemptState {
+        window_started_at: now,
+        ..AttemptState::default()
+    });
+    if now.saturating_sub(state.window_started_at) >= LOGIN_WINDOW_SECONDS {
+        state.failures = 0;
+        state.window_started_at = now;
+    }
+    state.failures = state.failures.saturating_add(1);
+    if state.failures >= MAX_LOGIN_FAILURES {
+        state.blocked_until = now + LOGIN_LOCK_SECONDS;
+        state.failures = 0;
+        state.window_started_at = now;
+    }
+}
+
+fn clear_login_failures(key: &str) {
+    let mut attempts = LOGIN_ATTEMPTS.lock().unwrap_or_else(|error| error.into_inner());
+    attempts.remove(key);
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// 将配置的小时数转换为令牌有效期
@@ -107,5 +192,21 @@ mod tests {
     #[test]
     fn token_ttl_saturates_huge_values() {
         assert_eq!(token_ttl(u64::MAX).whole_seconds(), i64::MAX);
+    }
+
+    #[test]
+    fn throttles_after_repeated_failures() {
+        let key = format!("throttle-test-{}", uuid::Uuid::new_v4());
+        for _ in 0..MAX_LOGIN_FAILURES - 1 {
+            record_login_failure(&key);
+            assert!(check_login_throttle(&key).is_ok());
+        }
+        record_login_failure(&key);
+        assert!(matches!(
+            check_login_throttle(&key),
+            Err(AppError::Domain(DomainError::RateLimited))
+        ));
+        clear_login_failures(&key);
+        assert!(check_login_throttle(&key).is_ok());
     }
 }

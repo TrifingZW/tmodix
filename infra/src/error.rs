@@ -23,6 +23,8 @@ pub enum AppError {
     Migration(#[from] sqlx::migrate::MigrateError),
     #[error("令牌错误")]
     Token(#[from] jsonwebtoken::errors::Error),
+    #[error("进程操作失败")]
+    Process(String),
     #[error("内部错误")]
     Internal(String),
 }
@@ -32,19 +34,22 @@ impl AppError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Domain(error) => match error {
-                DomainError::MissingCredentials | DomainError::InvalidInput(_) => {
-                    StatusCode::BAD_REQUEST
-                }
+                DomainError::MissingCredentials
+                | DomainError::InvalidInput(_)
+                | DomainError::NotConfigured => StatusCode::BAD_REQUEST,
                 DomainError::NotFound(_) => StatusCode::NOT_FOUND,
                 DomainError::WrongCredentials
                 | DomainError::MissingToken
                 | DomainError::InvalidToken => StatusCode::UNAUTHORIZED,
                 DomainError::Forbidden => StatusCode::FORBIDDEN,
+                DomainError::Conflict(_) | DomainError::ServerNotRunning => StatusCode::CONFLICT,
+                DomainError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             },
             Self::Config(_)
             | Self::Database(_)
             | Self::Migration(_)
             | Self::Token(_)
+            | Self::Process(_)
             | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

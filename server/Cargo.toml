@@ -8,6 +8,7 @@ version.workspace = true
 [dependencies]
 # 工作空间
 app = { workspace = true, features = ["ssr"] }
+domain.workspace = true
 infra.workspace = true
 
 # Leptos 核心
@@ -16,6 +17,9 @@ leptos_axum.workspace = true
 
 # Axum 与服务器
 axum.workspace = true
+
+# 流
+futures-util.workspace = true
 axum-server.workspace = true
 
 # HTTP 基础设施
@@ -26,6 +30,9 @@ tokio.workspace = true
 
 # 日志与追踪
 tracing.workspace = true
+
+# 序列化
+serde_json.workspace = true
 
 # Error
 anyhow.workspace = true

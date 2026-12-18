@@ -20,3 +20,18 @@ https_port = 443
 enabled = false
 cert = "self_signed_certs/tmodix.crt"
 key = "self_signed_certs/tmodix.key"
+
+# tModLoader 服务端路径与运行策略；路径留空表示未配置
+# server_dir 相对 config.toml 所在目录解析，executable 相对 server_dir 解析
+[tmodloader]
+server_dir = ""
+executable = ""
+args = []
+auto_start = false
+restart_on_crash = true
+max_restart_attempts = 3
+restart_backoff_seconds = 5
+stop_timeout_seconds = 15
+startup_timeout_seconds = 30
+players_refresh_seconds = 10
+console_buffer_lines = 2000

@@ -7,7 +7,7 @@ use axum_extra::{
 use domain::DomainError;
 
 use crate::{
-    auth::{Claims, SESSION_COOKIE},
+    auth::{Claims, Keys, SESSION_COOKIE},
     context,
     error::AppError,
 };
@@ -19,11 +19,27 @@ where
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let token = extract_token(parts).await.ok_or(DomainError::MissingToken)?;
         let keys = context::state()?.keys;
-
-        keys.decode(&token)
+        claims_from_parts(parts, &keys).await
     }
+}
+
+/// 从请求部件校验并解析令牌
+///
+/// 不依赖 Leptos 请求上下文，供普通 Axum 路由（如 SSE）与 Server Function 共用。
+pub async fn claims_from_parts(parts: &mut Parts, keys: &Keys) -> Result<Claims, AppError> {
+    let token = extract_token(parts).await.ok_or(DomainError::MissingToken)?;
+    keys.decode(&token)
+}
+
+/// 校验请求令牌并要求管理员角色
+pub async fn authorize_admin(parts: &mut Parts, keys: &Keys) -> Result<Claims, AppError> {
+    let claims = claims_from_parts(parts, keys).await?;
+    if claims.role != "admin" {
+        return Err(DomainError::Forbidden.into());
+    }
+
+    Ok(claims)
 }
 
 /// 从 Cookie 或 `Authorization: Bearer` 头提取令牌

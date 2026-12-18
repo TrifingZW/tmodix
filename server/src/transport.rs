@@ -1,6 +1,6 @@
-//! HTTP/HTTPS 监听。
+//! HTTP/HTTPS 监听与优雅关闭。
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use axum::{
     Router,
@@ -9,32 +9,82 @@ use axum::{
     response::Redirect,
 };
 use infra::config::{ServerConfig, TlsConfig};
-use tracing::info;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+/// 关闭时等待在途请求（含 SSE）退出的上限
+const SHUTDOWN_GRACE_SECONDS: u64 = 10;
 
 /// 依据配置启动监听
-pub async fn serve(app: Router, addr: SocketAddr, config: &ServerConfig) -> anyhow::Result<()> {
+pub async fn serve(
+    app: Router,
+    addr: SocketAddr,
+    config: &ServerConfig,
+    shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     // 1) 未启用 TLS 时直接提供 HTTP 服务
     if !config.tls.enabled {
-        return http(app, addr).await;
+        return http(app, addr, shutdown).await;
     }
 
     // 2) 同时启动 HTTP 重定向与 HTTPS 服务，任一失败即退出
-    tokio::try_join!(redirect(addr, config.http_port), https(app, addr, &config.tls))?;
+    tokio::try_join!(
+        redirect(addr, config.http_port, shutdown.clone()),
+        https(app, addr, &config.tls, shutdown)
+    )?;
 
     Ok(())
 }
 
+/// 等待关闭信号
+async fn wait_shutdown(mut receiver: watch::Receiver<bool>) {
+    if *receiver.borrow() {
+        return;
+    }
+    while receiver.changed().await.is_ok() {
+        if *receiver.borrow() {
+            break;
+        }
+    }
+}
+
+/// 关闭信号后等待宽限期，用于强制结束未退出的长连接
+async fn shutdown_grace_period(shutdown: watch::Receiver<bool>, duration: Duration) {
+    wait_shutdown(shutdown).await;
+    tokio::time::sleep(duration).await;
+}
+
 /// 启动 HTTP 服务
-async fn http(app: Router, addr: SocketAddr) -> anyhow::Result<()> {
+async fn http(
+    app: Router,
+    addr: SocketAddr,
+    shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     info!("HTTP 服务已启动：http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    let server_shutdown = shutdown.clone();
+    let server = async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(wait_shutdown(server_shutdown))
+            .await
+    };
+    tokio::pin!(server);
+    let force = shutdown_grace_period(shutdown, Duration::from_secs(SHUTDOWN_GRACE_SECONDS));
+
+    tokio::select! {
+        result = &mut server => result?,
+        _ = force => warn!("HTTP 服务关闭超时，强制关闭剩余连接"),
+    }
 
     Ok(())
 }
 
 /// 启动 HTTP → HTTPS 重定向服务
-async fn redirect(https_addr: SocketAddr, http_port: u16) -> anyhow::Result<()> {
+async fn redirect(
+    https_addr: SocketAddr,
+    http_port: u16,
+    shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     let app = Router::new().fallback(move |request: Request| {
         let https_port = https_addr.port();
         async move { redirect_to_https(request, https_port) }
@@ -42,7 +92,19 @@ async fn redirect(https_addr: SocketAddr, http_port: u16) -> anyhow::Result<()> 
     let addr = SocketAddr::new(https_addr.ip(), http_port);
     info!("HTTP 重定向服务已启动：http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    let server_shutdown = shutdown.clone();
+    let server = async move {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(wait_shutdown(server_shutdown))
+            .await
+    };
+    tokio::pin!(server);
+    let force = shutdown_grace_period(shutdown, Duration::from_secs(SHUTDOWN_GRACE_SECONDS));
+
+    tokio::select! {
+        result = &mut server => result?,
+        _ = force => warn!("HTTP 重定向服务关闭超时，强制关闭剩余连接"),
+    }
 
     Ok(())
 }
@@ -79,12 +141,32 @@ fn redirect_to_https(request: Request, https_port: u16) -> Redirect {
 }
 
 /// 启动 HTTPS 服务
-async fn https(app: Router, addr: SocketAddr, tls: &TlsConfig) -> anyhow::Result<()> {
+async fn https(
+    app: Router,
+    addr: SocketAddr,
+    tls: &TlsConfig,
+    shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
     let config = axum_server::tls_openssl::OpenSSLConfig::from_pem_file(&tls.cert, &tls.key)?;
+    let handle = axum_server::Handle::new();
+    let shutdown_handle = handle.clone();
+    let handle_shutdown = shutdown.clone();
+    tokio::spawn(async move {
+        wait_shutdown(handle_shutdown).await;
+        shutdown_handle.graceful_shutdown(Some(Duration::from_secs(SHUTDOWN_GRACE_SECONDS)));
+    });
+
     info!("HTTPS 服务已启动：https://{addr}");
-    axum_server::bind_openssl(addr, config)
-        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-        .await?;
+    let server = axum_server::bind_openssl(addr, config)
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>());
+    tokio::pin!(server);
+    let force = shutdown_grace_period(shutdown, Duration::from_secs(SHUTDOWN_GRACE_SECONDS + 1));
+
+    tokio::select! {
+        result = &mut server => result?,
+        _ = force => warn!("HTTPS 服务关闭超时，强制关闭剩余连接"),
+    }
 
     Ok(())
 }

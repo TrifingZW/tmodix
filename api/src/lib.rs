@@ -5,4 +5,5 @@
 pub mod auth;
 #[cfg(feature = "ssr")]
 mod error;
+pub mod tmodloader;
 pub mod user;

@@ -6,6 +6,7 @@ mod keys;
 mod session;
 
 pub use claims::Claims;
+pub use extract::{authorize_admin, claims_from_parts};
 pub use keys::Keys;
 pub use session::{login, logout};
 
