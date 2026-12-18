@@ -1,6 +1,6 @@
-# leptos-template
+# Tmodix
 
-Leptos + Axum SSR 模板，按职责划分为七个 crate：
+Tmodix 基于 Leptos + Axum SSR 模板构建，按职责划分为七个 crate：
 
 | Crate | 职责 | 编译目标 |
 | --- | --- | --- |

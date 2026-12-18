@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn paths_map_to_distinct_cache_policies() {
         assert_eq!(cache_control("/api/login", false), "no-store");
-        assert_eq!(cache_control("/pkg/leptos-template.wasm", false), "no-cache");
+        assert_eq!(cache_control("/pkg/tmodix.wasm", false), "no-cache");
         assert_eq!(cache_control("/pkg/snippets/x.js", false), "no-cache");
         assert_eq!(cache_control("/", true), "private, no-cache");
         assert_eq!(cache_control("/asset.png", false), "public, max-age=3600");
@@ -159,12 +159,7 @@ mod tests {
         let app = with_layers(Router::new().fallback(|| async { StatusCode::NOT_FOUND }));
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/pkg/leptos-template.missing.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::builder().uri("/pkg/tmodix.missing.js").body(Body::empty()).unwrap())
             .await
             .unwrap();
 
@@ -176,9 +171,7 @@ mod tests {
         let app = with_layers(Router::new().fallback(|| async { StatusCode::NOT_MODIFIED }));
 
         let response = app
-            .oneshot(
-                Request::builder().uri("/pkg/leptos-template.wasm").body(Body::empty()).unwrap(),
-            )
+            .oneshot(Request::builder().uri("/pkg/tmodix.wasm").body(Body::empty()).unwrap())
             .await
             .unwrap();
 

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
 /// 令牌签发者标识
-pub(crate) const ISSUER: &str = "leptos-template";
+pub(crate) const ISSUER: &str = "tmodix";
 
 /// JWT 声明
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

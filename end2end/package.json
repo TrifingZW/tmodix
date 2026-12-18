@@ -1,8 +1,8 @@
 {
-  "name": "leptos-template-end2end",
+  "name": "tmodix-end2end",
   "private": true,
   "version": "0.1.0",
-  "description": "leptos-template 端到端测试",
+  "description": "Tmodix 端到端测试",
   "scripts": {
     "test": "playwright test"
   },

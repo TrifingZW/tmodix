@@ -100,7 +100,7 @@ panic = "abort"
 # 一个 Leptos 项目由工作区中共同使用的前端库与服务端二进制组成
 [[workspace.metadata.leptos]]
 # 用于 wasm、js 与 css 文件名
-name = "leptos-template"
+name = "tmodix"
 
 # 包含服务端二进制的工作区包（二进制 crate）
 bin-package = "server"

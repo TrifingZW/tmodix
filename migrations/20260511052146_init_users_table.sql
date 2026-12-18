@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS user (
     id       INTEGER PRIMARY KEY NOT NULL,        -- 自增主键
     username TEXT NOT NULL UNIQUE,                -- 登录用户名（唯一）
-    password TEXT NOT NULL,                       -- 密码（模板为明文，生产环境应存哈希）
+    password TEXT NOT NULL,                       -- 密码（初始为明文，启动时自动升级为 Argon2 哈希）
     role     TEXT NOT NULL DEFAULT 'user'         -- 角色：admin / user
 );
 

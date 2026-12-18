@@ -11,7 +11,7 @@ use tracing_subscriber::{
 /// 日志文件目录
 const LOG_DIR: &str = "logs";
 /// 日志文件名前缀
-const LOG_PREFIX: &str = "leptos-template.log";
+const LOG_PREFIX: &str = "tmodix.log";
 
 /// 初始化全局日志记录器
 ///

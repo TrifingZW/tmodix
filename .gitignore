@@ -4,7 +4,7 @@
 
 # 运行时产物
 /logs/
-/leptos-template.db*
+/tmodix.db*
 
 # 本地生成的 TLS 私钥
 /self_signed_certs/*.key

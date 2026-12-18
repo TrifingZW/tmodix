@@ -38,8 +38,8 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     view! {
-        <Stylesheet id="leptos" href="/pkg/leptos-template.css"/>
-        <Title text="Leptos Template"/>
+        <Stylesheet id="leptos" href="/pkg/tmodix.css"/>
+        <Title text="Tmodix"/>
 
         <Router>
             <main>

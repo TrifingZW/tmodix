@@ -116,7 +116,7 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             max_connections: 5,
-            url: "sqlite:leptos-template.db?mode=rwc".to_string(),
+            url: "sqlite:tmodix.db?mode=rwc".to_string(),
         }
     }
 }
@@ -318,10 +318,10 @@ mod tests {
 
     #[test]
     fn writes_and_reloads_default_config() {
-        let path = env::temp_dir().join(format!("leptos-template-{}.toml", Uuid::new_v4()));
+        let path = env::temp_dir().join(format!("tmodix-{}.toml", Uuid::new_v4()));
         let config = AppConfig::load_from(&path).unwrap();
 
-        assert_eq!(config.database.url, "sqlite:leptos-template.db?mode=rwc");
+        assert_eq!(config.database.url, "sqlite:tmodix.db?mode=rwc");
         assert!(!config.auth.jwt_secret.is_empty());
         assert_eq!(AppConfig::load_from(&path).unwrap(), config);
 
