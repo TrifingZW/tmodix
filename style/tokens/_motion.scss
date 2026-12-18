@@ -1,0 +1,7 @@
+:root {
+  --tm-motion-duration-fast: 120ms;
+  --tm-motion-duration-standard: 220ms;
+  --tm-motion-duration-slow: 320ms;
+  --tm-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+  --tm-motion-easing-emphasized: cubic-bezier(0.2, 0, 0, 1);
+}

@@ -1,0 +1,25 @@
+:root {
+  --tm-space-0: 0;
+  --tm-space-1: 4px;
+  --tm-space-2: 8px;
+  --tm-space-3: 12px;
+  --tm-space-4: 16px;
+  --tm-space-5: 20px;
+  --tm-space-6: 24px;
+  --tm-space-8: 32px;
+  --tm-space-10: 40px;
+  --tm-space-12: 48px;
+
+  --tm-touch-target: 48px;
+  --tm-control-height: 40px;
+  --tm-page-margin: 16px;
+  --tm-content-max-width: 1440px;
+  --tm-focus-ring-width: 3px;
+  --tm-focus-ring-offset: 2px;
+}
+
+@media (min-width: 600px) {
+  :root {
+    --tm-page-margin: 24px;
+  }
+}

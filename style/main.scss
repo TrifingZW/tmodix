@@ -1,4 +1,19 @@
-body {
-  font-family: sans-serif;
-  text-align: center;
-}
+// Tmodix 全局样式入口：仅按序引入令牌、基础样式、工具类与组件样式。
+
+@use "tokens/color";
+@use "tokens/typography";
+@use "tokens/shape";
+@use "tokens/elevation";
+@use "tokens/spacing";
+@use "tokens/motion";
+
+@use "base/reset";
+
+@use "utilities/layout";
+
+@use "components/button";
+@use "components/fields";
+@use "components/surfaces";
+@use "components/overlay";
+@use "components/navigation";
+@use "components/data";

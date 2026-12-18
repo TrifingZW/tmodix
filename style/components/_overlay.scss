@@ -1,0 +1,95 @@
+.tm-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--tm-space-4);
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.tm-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-4);
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  padding: var(--tm-space-6);
+  border-radius: var(--tm-shape-xl);
+  background: var(--tm-color-surface-container-high);
+  color: var(--tm-color-on-surface);
+  box-shadow: var(--tm-elevation-3);
+}
+
+.tm-dialog__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--tm-space-4);
+}
+
+.tm-dialog__title {
+  margin: 0;
+  font-size: var(--tm-type-headline-small-size);
+  line-height: var(--tm-type-headline-small-line);
+  font-weight: var(--tm-type-headline-small-weight);
+}
+
+.tm-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-4);
+  font-size: var(--tm-type-body-medium-size);
+  line-height: var(--tm-type-body-medium-line);
+}
+
+.tm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--tm-space-2);
+}
+
+.tm-snackbar {
+  position: fixed;
+  left: 50%;
+  bottom: var(--tm-space-6);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-3);
+  width: min(560px, calc(100vw - 32px));
+  padding: var(--tm-space-3) var(--tm-space-4);
+  border-radius: var(--tm-shape-xs);
+  background: var(--tm-color-inverse-surface);
+  color: var(--tm-color-inverse-on-surface);
+  box-shadow: var(--tm-elevation-3);
+  transform: translateX(-50%);
+  font-size: var(--tm-type-body-medium-size);
+  line-height: var(--tm-type-body-medium-line);
+}
+
+.tm-snackbar--error {
+  background: var(--tm-color-error-container);
+  color: var(--tm-color-on-error-container);
+}
+
+.tm-snackbar__message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tm-snackbar .tm-icon-button {
+  width: 32px;
+  height: 32px;
+  color: inherit;
+}
+
+@media (min-width: 600px) {
+  .tm-snackbar {
+    bottom: var(--tm-space-8);
+  }
+}

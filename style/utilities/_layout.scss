@@ -1,0 +1,107 @@
+.tm-app-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr auto;
+  grid-template-areas:
+    "top"
+    "content"
+    "nav";
+}
+
+.tm-app-shell__content {
+  grid-area: content;
+  width: 100%;
+  max-width: var(--tm-content-max-width);
+  margin: 0 auto;
+  padding: var(--tm-space-4) var(--tm-page-margin) var(--tm-space-8);
+}
+
+.tm-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-4);
+}
+
+.tm-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-4);
+}
+
+.tm-stack--tight {
+  gap: var(--tm-space-2);
+}
+
+.tm-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+
+.tm-cluster--between {
+  justify-content: space-between;
+}
+
+.tm-grid {
+  display: grid;
+  gap: var(--tm-space-4);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.tm-full {
+  width: 100%;
+}
+
+.tm-muted {
+  color: var(--tm-color-on-surface-variant);
+}
+
+.tm-body-large {
+  font-size: var(--tm-type-body-large-size);
+  line-height: var(--tm-type-body-large-line);
+}
+
+.tm-body-medium {
+  font-size: var(--tm-type-body-medium-size);
+  line-height: var(--tm-type-body-medium-line);
+}
+
+.tm-body-small {
+  font-size: var(--tm-type-body-small-size);
+  line-height: var(--tm-type-body-small-line);
+}
+
+.tm-label-large {
+  font-size: var(--tm-type-label-large-size);
+  line-height: var(--tm-type-label-large-line);
+  font-weight: var(--tm-type-label-large-weight);
+}
+
+.tm-label-medium {
+  font-size: var(--tm-type-label-medium-size);
+  line-height: var(--tm-type-label-medium-line);
+  font-weight: var(--tm-type-label-medium-weight);
+}
+
+.tm-code {
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-type-code-size);
+  line-height: var(--tm-type-code-line);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 600px) {
+  .tm-app-shell {
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "top top"
+      "nav content";
+  }
+
+  .tm-app-shell__content {
+    padding-top: var(--tm-space-6);
+  }
+}
