@@ -89,16 +89,27 @@ pub fn TextArea(
 }
 
 /// Material3 下拉选择框
+///
+/// `placeholder` 传入空字符串时不渲染空值选项；缺省使用“请选择”。
 #[component]
 pub fn SelectField(
     label: String,
     value: RwSignal<String>,
     options: Vec<(String, String)>,
+    #[prop(optional)] placeholder: Option<String>,
+    #[prop(optional)] error: String,
     #[prop(optional)] help: String,
     #[prop(optional)] disabled: bool,
 ) -> impl IntoView {
+    let placeholder = placeholder.unwrap_or_else(|| "请选择".to_string());
+    let class = if error.is_empty() {
+        "tm-text-field"
+    } else {
+        "tm-text-field tm-text-field--error"
+    };
+
     view! {
-        <label class="tm-text-field">
+        <label class=class>
             <span class="tm-text-field__label">{label}</span>
             <select
                 class="tm-select__control"
@@ -106,7 +117,8 @@ pub fn SelectField(
                 disabled=disabled
                 on:change=move |event| value.set(event_target_value(&event))
             >
-                <option value="">"请选择"</option>
+                {(!placeholder.is_empty())
+                    .then(|| view! { <option value="">{placeholder}</option> })}
                 {options
                     .into_iter()
                     .map(|(option_value, option_label)| {
@@ -114,6 +126,8 @@ pub fn SelectField(
                     })
                     .collect_view()}
             </select>
+            {(!error.is_empty())
+                .then(|| view! { <span class="tm-text-field__error">{error}</span> })}
             {(!help.is_empty())
                 .then(|| view! { <span class="tm-text-field__support">{help}</span> })}
         </label>
@@ -126,6 +140,7 @@ pub fn Switch(
     checked: RwSignal<bool>,
     label: String,
     #[prop(optional)] disabled: bool,
+    #[prop(optional)] on_change: Option<Callback<bool>>,
 ) -> impl IntoView {
     view! {
         <button
@@ -137,7 +152,11 @@ pub fn Switch(
             disabled=disabled
             on:click=move |_| {
                 if !disabled {
-                    checked.update(|value| *value = !*value);
+                    let next = !checked.get_untracked();
+                    checked.set(next);
+                    if let Some(on_change) = on_change {
+                        on_change.run(next);
+                    }
                 }
             }
         >

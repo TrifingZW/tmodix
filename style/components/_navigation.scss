@@ -58,9 +58,18 @@
   line-height: var(--tm-type-label-medium-line);
   font-weight: var(--tm-type-label-medium-weight);
   cursor: pointer;
+  text-align: center;
   transition:
     color var(--tm-motion-duration-fast) var(--tm-motion-easing-standard),
     background-color var(--tm-motion-duration-fast) var(--tm-motion-easing-standard);
+}
+
+@media (max-width: 599px) {
+  .tm-nav-item {
+    padding: var(--tm-space-2) 2px;
+    font-size: var(--tm-type-label-small-size);
+    line-height: var(--tm-type-label-small-line);
+  }
 }
 
 .tm-nav-item:hover:not(:disabled) {

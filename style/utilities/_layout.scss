@@ -163,6 +163,17 @@
   overflow-wrap: anywhere;
 }
 
+.tm-code-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+  padding: var(--tm-space-3);
+  border-radius: var(--tm-shape-sm);
+  background: var(--tm-color-surface-container-highest);
+  color: var(--tm-color-on-surface);
+  overflow-x: auto;
+}
+
 @media (min-width: 600px) {
   .tm-app-shell {
     grid-template-columns: auto minmax(0, 1fr);

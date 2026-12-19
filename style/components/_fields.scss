@@ -114,6 +114,19 @@
   box-shadow: inset 0 0 0 1px var(--tm-color-primary);
 }
 
+.tm-text-field--error .tm-select__control {
+  border-color: var(--tm-color-error);
+}
+
+.tm-text-field--error .tm-select__control:focus {
+  box-shadow: inset 0 0 0 1px var(--tm-color-error);
+}
+
+.tm-select__control:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .tm-switch {
   position: relative;
   display: inline-flex;

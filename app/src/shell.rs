@@ -11,11 +11,12 @@ use ui::{
 
 use crate::state::{AuthState, AuthStore, ConnectionState, Feedback, LiveStore};
 
-const DESTINATIONS: [(&str, &str, IconName); 5] = [
+const DESTINATIONS: [(&str, &str, IconName); 6] = [
     ("/", "概览", IconName::Dashboard),
     ("/console", "控制台", IconName::Console),
     ("/players", "玩家", IconName::Players),
     ("/commands", "指令", IconName::Commands),
+    ("/server-config", "服务器配置", IconName::ServerConfig),
     ("/settings", "设置", IconName::Settings),
 ];
 

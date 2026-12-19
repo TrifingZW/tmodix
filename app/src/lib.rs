@@ -19,7 +19,8 @@ use ui::{Snackbar, SnackbarVariant};
 use crate::{
     live::{AuthLoader, LiveConnection},
     pages::{
-        CommandsPage, ConsolePage, DashboardPage, LoginPage, NotFound, PlayersPage, SettingsPage,
+        CommandsPage, ConsolePage, DashboardPage, LoginPage, NotFound, PlayersPage,
+        ServerConfigPage, SettingsPage,
     },
     shell::ProtectedPage,
     state::{AuthStore, CatalogStore, ClockStore, Feedback, LiveStore},
@@ -96,6 +97,10 @@ pub fn App() -> impl IntoView {
                 <Route
                     path=StaticSegment("commands")
                     view=|| view! { <ProtectedPage><CommandsPage/></ProtectedPage> }
+                />
+                <Route
+                    path=StaticSegment("server-config")
+                    view=|| view! { <ProtectedPage><ServerConfigPage/></ProtectedPage> }
                 />
                 <Route
                     path=StaticSegment("settings")
