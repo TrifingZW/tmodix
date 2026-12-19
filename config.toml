@@ -27,14 +27,6 @@ key = "self_signed_certs/tmodix.key"
 [tmodloader]
 server_dir = "C:/Program Files (x86)/Steam/steamapps/common/tModLoader"
 executable = "dotnet/dotnet.exe"
-args = [
-    "tModLoader.dll",
-    "-server",
-    "-config",
-    "serverconfig.txt",
-    "-world",
-    "C:/Users/TrifingZW/Documents/My Games/Terraria/tModLoader/Worlds/开荒.wld",
-]
 auto_start = false
 restart_on_crash = true
 max_restart_attempts = 3
@@ -43,3 +35,29 @@ stop_timeout_seconds = 15
 startup_timeout_seconds = 60
 players_refresh_seconds = 10
 console_buffer_lines = 2000
+launcher_args = ["tModLoader.dll", "-server"]
+extra_args = []
+
+[tmodloader.server]
+world = "C:/Users/TrifingZW/Documents/My Games/Terraria/tModLoader/Worlds/开荒.wld"
+worldpath = ""
+worldname = ""
+seed = ""
+savedirectory = ""
+tmlsavedirectory = ""
+port = 7777
+maxplayers = 8
+ip = ""
+upnp = "unset"
+secure = true
+steam = "unset"
+lobby = ""
+friendsoffriends = false
+password = ""
+motd = ""
+language = ""
+banlist = ""
+priority = 1
+slowliquids = "unset"
+disableannouncementbox = false
+extra_config = []
