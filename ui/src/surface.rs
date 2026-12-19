@@ -27,12 +27,17 @@ pub fn Card(
     #[prop(optional)] variant: CardVariant,
     #[prop(optional)] title: Option<String>,
     #[prop(optional)] subtitle: Option<String>,
+    #[prop(optional)] class: String,
     children: Children,
 ) -> impl IntoView {
-    let class = format!("tm-card tm-card--{}", variant.class());
+    let mut card_class = format!("tm-card tm-card--{}", variant.class());
+    if !class.is_empty() {
+        card_class.push(' ');
+        card_class.push_str(&class);
+    }
 
     view! {
-        <section class=class>
+        <section class=card_class>
             {title.map(|title| {
                 view! {
                     <header class="tm-stack tm-stack--tight">

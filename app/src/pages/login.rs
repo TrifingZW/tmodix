@@ -63,6 +63,7 @@ pub fn LoginPage() -> impl IntoView {
                     <div class="tm-auth-page">
                         <Card
                             variant=CardVariant::Elevated
+                            class="tm-auth-card".to_string()
                             title="Tmodix 管理后台".to_string()
                             subtitle="登录以管理 tModLoader 服务器".to_string()
                         >

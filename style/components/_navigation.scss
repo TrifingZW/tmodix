@@ -139,8 +139,8 @@
 }
 
 .tm-auth-card {
-  width: 100%;
-  max-width: 420px;
+  width: min(440px, calc(100vw - 32px));
+  max-width: none;
 }
 
 .tm-shell-loading {
