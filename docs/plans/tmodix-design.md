@@ -142,7 +142,7 @@ console_buffer_lines = 2000  # 服务端保留的控制台历史行数
 - `args`、目录读取均只读，Tmodix 不写入 `server_dir` 内的任何文件；子进程工作目录设为 `server_dir`，由 tModLoader 自行读写世界与配置。
 - Tmodix 自身日志、数据库与 TLS 材料均位于 Tmodix 自身目录。
 - 启动适配：
-  - Windows `.bat` / `.cmd` 经系统命令行解释器启动，同时使用进程树终止避免孤儿进程。
+  - Windows 普通 `.bat` / `.cmd` 经系统命令行解释器同步启动，同时使用进程树终止避免孤儿进程；tModLoader 自带的 `start-tModLoaderServer.bat` 内部通过 `start` 脱离进程，无法被监管，应直接配置 `dotnet/dotnet.exe` + `tModLoader.dll`。
   - Unix 可执行文件或 `.sh` 根据情况直接执行或通过 shell 启动，使用进程组清理。
   - 所有参数以独立 argv 传递，不做 shell 字符串拼接；配置路径由管理员控制，仍拒绝控制字符。
 - 设置页只读展示当前生效的 `server_dir`、`executable`、`args` 与策略，并提示修改 `config.toml` 后需重启 Tmodix 生效，不做热重载。
@@ -205,6 +205,7 @@ Stopped | Starting | Running | Stopping | Restarting | Crashed | Failed
 ### 4.6 输出、编码与日志
 
 - 按字节流读取 stdout/stderr 并按行切分；UTF-8 有损解码，不因非法字节崩溃。
+- Windows 上 tModLoader 将控制台输入编码设为 UTF-16LE，stdin 命令按 UTF-16LE + CRLF 写入；其他平台使用 UTF-8 + LF。
 - 剥离 ANSI 转义与控制字符后供显示与解析，保留最后不完整行的暂存；单行长度设上限防止异常输入。
 - 每条日志包含 `seq`、时间戳、来源（`stdout` / `stderr` / `system`）与文本，写入有界环形缓冲（`console_buffer_lines`）。
 - 日志文件按日写入并设置保留期限/数量上限，写入失败仅记录告警，不影响服务端监管。
@@ -245,7 +246,7 @@ ArgSpec {
 ### 5.1 内置目录
 
 - 按分类组织：服务器、世界、玩家、管理。
-- 首期录入常用命令（如 `save`、`autosave`、`help`、`playing`、`kick`、`ban`、`password`、`motd`、`maxplayers`、`port`、世界与时间类命令），实际命令名、参数与输出以目标 tModLoader 版本的实测夹具为准，命令清单以数据定义维护，不在文档或 UI 中假定时效性。
+- 首期录入目标 tModLoader 版本 `help` 实测确认的命令（`save`、`help`、`playing`、`kick`、`ban`、`password`、`motd`、`maxplayers`、`port`、`say`、`version`、`time`、`seed`、`settle`、`dawn`、`noon`、`dusk`、`midnight`），实际命令名、参数与输出以目标 tModLoader 版本的实测夹具为准，命令清单以数据定义维护，不在文档或 UI 中假定时效性。
 - 目录可扩展；后续可接入 MOD 命令，但本期不实现 MOD 管理。
 - 未列入目录的命令及任意 MOD 命令通过原始控制台输入执行。
 
@@ -284,8 +285,8 @@ PlayerSnapshot {
 
 ### 6.2 解析与刷新
 
-- 解析器采用容错状态机，匹配 `playing` 输出中的数量标题行及后续玩家名行，兼容空列表、ANSI/颜色文本、缩进、多余提示行、中文或特殊字符玩家名。
-- 同一时间只允许一个待处理的 `playing` 查询：发送后捕获输出直到数量标题与对应玩家行数匹配或短超时结束，避免轮询堆积。
+- 解析器采用容错状态机，按官方输出格式先收集 `玩家名 (远端地址)` 行，再匹配汇总行 `No players connected.`、`1 player connected.` 或 `N players connected.`；兼容 ANSI/颜色文本、命令提示符前缀、中文或特殊字符玩家名。
+- 同一时间只允许一个待处理的 `playing` 查询：发送后捕获输出直到汇总行与已收集玩家行数匹配或短超时结束，避免轮询堆积。
 - 解析失败时不丢弃原输出：保留旧快照并标记 `Failed`，界面提示“解析失败”，控制台仍可查看原始输出。
 - 刷新时机：服务器进入 `Running` 后按 `players_refresh_seconds` 轮询、玩家操作完成后刷新、手动刷新、可选的加入/退出日志提示触发加速刷新。
 - 服务器停止或 SSE 断开时将玩家快照标记为过期，不停留误导性的实时数据。
@@ -312,6 +313,7 @@ PlayerSnapshot {
 - 事件类型：`snapshot`、`log`、`status`、`players`。
 - 每条事件带 `seq` 与时间戳；连接建立时发送包含当前状态、最近日志、玩家快照的 `snapshot`。
 - 心跳保活；客户端重连后先应用 `snapshot`，再按 `seq` 去重并应用后续事件。
+- 客户端使用 `requestAnimationFrame` 将有界队列中的日志按帧合并提交到响应式状态；标签页后台时停止入队之外的 UI 提交，避免恢复前台时集中重渲染。
 - 路由必须在 `.with_state(state)` 之前注册为普通 Axum 路由；避免与 Server Function 路由冲突；`/api/*` 未命中返回 JSON 404。
 - **鉴权**：现有 `Claims` 提取器依赖 Leptos 请求上下文（`context::state()`），不能直接用于普通 Axum 路由。定稿在 `infra::auth` 增加不依赖 Leptos 上下文的辅助函数 `authorize_admin(parts, &Keys)`，`Claims` 的 `FromRequestParts` 与 SSE 路由共用令牌解析逻辑；SSE 路由通过 `State<AppState>` 获取 `state.keys` 并校验 `role == "admin"`。未认证返回 401，非管理员返回 403。
 
