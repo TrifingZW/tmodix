@@ -5,6 +5,7 @@ pub mod error;
 pub mod event;
 pub mod player;
 pub mod process;
+pub mod server_config;
 pub mod user;
 
 pub use command::{
@@ -16,4 +17,12 @@ pub use error::DomainError;
 pub use event::{ConsoleSnapshot, LogLine, LogStream, ServerEvent};
 pub use player::{ParseStatus, Player, PlayerSnapshot, PlayerSource};
 pub use process::{ProcessState, ProcessStatus, Readiness};
+pub use server_config::{
+    IssueSeverity, JourneyPermissions, LaunchPlan, LegacyMigration, ParamCategory, ParamKind,
+    ParamOption, PasswordAction, ServerConfigInput, ServerConfigView, ServerParamSpec,
+    ServerSettings, TriState, ValidationIssue, build_launch_plan, field_map_to_settings,
+    import_legacy_server_config, is_managed_cli_flag, is_managed_config_key, parse_legacy_cli_args,
+    render_server_config_lines, server_param_specs, settings_to_field_map,
+    validate_extra_args_tokens, validate_server_settings,
+};
 pub use user::User;

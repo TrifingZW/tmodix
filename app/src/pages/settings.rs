@@ -81,10 +81,15 @@ pub fn SettingsPage() -> impl IntoView {
                     .into_any()
                 }
                 Some(Ok(summary)) => {
-                    let args = if summary.args.is_empty() {
+                    let launcher_args = if summary.launcher_args.is_empty() {
                         "（无）".to_string()
                     } else {
-                        summary.args.join(" ")
+                        summary.launcher_args.join(" ")
+                    };
+                    let extra_args = if summary.extra_args.is_empty() {
+                        "（无）".to_string()
+                    } else {
+                        summary.extra_args.join(" ")
                     };
                     let attempts = if summary.max_restart_attempts == 0 {
                         "不限制".to_string()
@@ -95,7 +100,9 @@ pub fn SettingsPage() -> impl IntoView {
                     let path_items = vec![
                         PropertyItem::mono("服务器目录", summary.server_dir.clone()),
                         PropertyItem::mono("启动程序", summary.executable.clone()),
-                        PropertyItem::mono("启动参数", args),
+                        PropertyItem::mono("启动器参数", launcher_args),
+                        PropertyItem::mono("附加参数", extra_args),
+                        PropertyItem::mono("生成的配置文件", summary.config_path.clone()),
                     ];
                     let policy_items = vec![
                         PropertyItem::new(

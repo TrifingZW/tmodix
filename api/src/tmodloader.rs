@@ -20,8 +20,12 @@ pub struct SettingsSummary {
     pub server_dir: String,
     /// 启动程序或脚本
     pub executable: String,
-    /// 启动参数
-    pub args: Vec<String>,
+    /// 启动器参数
+    pub launcher_args: Vec<String>,
+    /// 高级附加命令行参数
+    pub extra_args: Vec<String>,
+    /// 生成的运行期服务端配置文件路径
+    pub config_path: String,
     /// 启动 Tmodix 后自动启动服务器
     pub auto_start: bool,
     /// 异常退出后自动拉起
@@ -177,7 +181,9 @@ pub async fn get_settings_summary() -> Result<SettingsSummary, ServerFnError> {
         configured: config.is_configured(),
         server_dir: config.server_dir,
         executable: config.executable,
-        args: config.args,
+        launcher_args: config.launcher_args,
+        extra_args: config.extra_args,
+        config_path: state.server_config.runtime_config_path().to_string_lossy().into_owned(),
         auto_start: config.auto_start,
         restart_on_crash: config.restart_on_crash,
         max_restart_attempts: config.max_restart_attempts,

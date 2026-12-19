@@ -8,7 +8,8 @@ use std::{fs, net::SocketAddr, path::PathBuf, time::Duration};
 
 use axum::Router;
 use infra::{
-    AppConfig, AppError, AppState, auth::Keys, db, telemetry, tmodloader::TmodloaderHandle,
+    AppConfig, AppError, AppState, ServerConfigService, auth::Keys, db, telemetry,
+    tmodloader::TmodloaderHandle,
 };
 use leptos::{config::LeptosOptions, prelude::provide_context};
 use leptos_axum::{LeptosRoutes, generate_route_list};
@@ -39,12 +40,14 @@ async fn main() -> anyhow::Result<()> {
     // 6) 构建 JWT 密钥、进程监管器与全局状态
     let keys = Keys::new(&config.auth.jwt_secret)?;
     let tmodloader = TmodloaderHandle::spawn(config.tmodloader.clone());
+    let server_config = ServerConfigService::new(&config, tmodloader.clone());
     let state = AppState {
         config,
         keys,
         leptos_options: leptos_options.clone(),
         pool,
         tmodloader,
+        server_config,
     };
 
     // 7) 按配置自动启动服务端（失败不阻止管理界面启动）

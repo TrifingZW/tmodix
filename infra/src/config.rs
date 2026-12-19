@@ -4,7 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use domain::{
+    ServerSettings, import_legacy_server_config, parse_legacy_cli_args, validate_server_settings,
+};
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Table, value};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -28,6 +32,9 @@ pub struct AppConfig {
     pub server: ServerConfig,
     /// tModLoader 服务端路径与运行策略
     pub tmodloader: TmodloaderConfig,
+    /// 配置文件来源路径（运行期使用，不参与序列化）
+    #[serde(skip)]
+    pub source_path: PathBuf,
 }
 
 /// 认证与 JWT 会话配置
@@ -101,8 +108,18 @@ pub struct TmodloaderConfig {
     pub server_dir: String,
     /// 启动程序或脚本
     pub executable: String,
-    /// 启动参数
+    /// 启动参数（旧版兼容字段，加载时迁移到 `launcher_args` / `extra_args` / `server`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// 启动器参数（如 `["tModLoader.dll", "-server"]`），由 config.toml 维护
+    pub launcher_args: Vec<String>,
+    /// 高级附加命令行参数，由 config.toml 维护
+    pub extra_args: Vec<String>,
+    /// 受管的结构化服务端启动参数
+    pub server: ServerSettings,
+    /// 运行期生成物目录（不参与序列化）
+    #[serde(skip)]
+    pub runtime_dir: PathBuf,
     /// Tmodix 启动后是否自动启动服务端
     pub auto_start: bool,
     /// 异常退出后是否自动拉起
@@ -143,6 +160,8 @@ impl TmodloaderConfig {
             let executable = resolve_path(&base, Path::new(self.executable.trim()));
             self.executable = executable.to_string_lossy().into_owned();
         }
+
+        self.runtime_dir = config_dir.join("runtime");
     }
 
     fn validate(&self) -> Result<(), AppError> {
@@ -173,10 +192,36 @@ impl TmodloaderConfig {
             ));
         }
 
-        for arg in &self.args {
+        for arg in self.args.iter().chain(self.launcher_args.iter()).chain(self.extra_args.iter()) {
             if arg.chars().any(char::is_control) {
-                return Err(AppError::Config("[tmodloader].args 不能包含控制字符".to_string()));
+                return Err(AppError::Config("[tmodloader] 启动参数不能包含控制字符".to_string()));
             }
+        }
+        if let Some(message) =
+            domain::validate_extra_args_tokens(&self.extra_args).into_iter().next()
+        {
+            return Err(AppError::Config(format!("[tmodloader].extra_args {message}")));
+        }
+        if let Some(token) = self
+            .launcher_args
+            .iter()
+            .find(|token| token.starts_with('-') && domain::is_managed_cli_flag(token))
+        {
+            return Err(AppError::Config(format!(
+                "[tmodloader].launcher_args 不能包含受管标志：{}",
+                token.split('=').next().unwrap_or(token)
+            )));
+        }
+        let server_errors: Vec<String> = validate_server_settings(&self.server)
+            .into_iter()
+            .filter(|issue| issue.severity == domain::IssueSeverity::Error)
+            .map(|issue| issue.message)
+            .collect();
+        if !server_errors.is_empty() {
+            return Err(AppError::Config(format!(
+                "[tmodloader.server] 配置无效：{}",
+                server_errors.join("；")
+            )));
         }
 
         // 2) 留空视为未配置
@@ -218,6 +263,10 @@ impl Default for TmodloaderConfig {
             server_dir: String::new(),
             executable: String::new(),
             args: Vec::new(),
+            launcher_args: Vec::new(),
+            extra_args: Vec::new(),
+            server: ServerSettings::default(),
+            runtime_dir: PathBuf::new(),
             auto_start: false,
             restart_on_crash: true,
             max_restart_attempts: 3,
@@ -293,13 +342,15 @@ impl AppConfig {
 
         // 1) 首次运行：生成带随机密钥的默认配置并落盘
         if !path.exists() {
-            let config = Self {
+            let mut config = Self {
                 auth: AuthConfig {
                     jwt_secret: generate_secret(),
                     ..AuthConfig::default()
                 },
                 ..Self::default()
             };
+            config.source_path = path.to_path_buf();
+            config.resolve_paths(path);
             config.validate()?;
             config.save_to(path)?;
             tracing::info!(path = %path.display(), "已生成默认配置文件");
@@ -309,7 +360,9 @@ impl AppConfig {
 
         // 2) 解析已有配置并解析 tModLoader 相对路径
         let mut config: Self = Self::parse(&Self::read(path)?, path)?;
+        config.source_path = path.to_path_buf();
         config.resolve_paths(path);
+        migrate_legacy_tmodloader_args(&mut config.tmodloader);
 
         // 3) 缺少密钥时：开发环境使用临时密钥；release 环境拒绝启动
         let config = if config.auth.jwt_secret.trim().is_empty() {
@@ -436,6 +489,156 @@ impl AppConfig {
             .or_else(|_| env::current_dir().map(|cwd| cwd.join(parent)))
             .unwrap_or_else(|_| parent.to_path_buf());
         self.tmodloader.resolve_paths(&base);
+    }
+}
+
+/// 将旧版 `args` 与引用的 `serverconfig.txt` 迁移到结构化配置（仅在内存中执行）
+fn migrate_legacy_tmodloader_args(config: &mut TmodloaderConfig) {
+    if config.args.is_empty() {
+        return;
+    }
+
+    let tokens = std::mem::take(&mut config.args);
+    let (mut migration, touched) = parse_legacy_cli_args(&tokens, &config.server);
+
+    if let Some(config_file) = migration.config_file.as_deref() {
+        let server_dir = Path::new(config.server_dir.trim());
+        let path = if server_dir.as_os_str().is_empty() {
+            PathBuf::from(config_file)
+        } else {
+            resolve_path(server_dir, Path::new(config_file))
+        };
+        match fs::read_to_string(&path) {
+            Ok(content) => import_legacy_server_config(&content, &mut migration, &touched),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "旧版 serverconfig 配置文件不可读，已跳过导入");
+            }
+        }
+    }
+
+    if config.launcher_args.is_empty() {
+        config.launcher_args = migration.launcher_args;
+    } else {
+        config.launcher_args.extend(migration.launcher_args);
+    }
+    if config.extra_args.is_empty() {
+        config.extra_args = migration.extra_args;
+    } else {
+        config.extra_args.extend(migration.extra_args);
+    }
+    config.server = migration.settings;
+    tracing::info!(
+        "已将旧版 [tmodloader].args 迁移为结构化服务端配置，保存设置后将写回 config.toml"
+    );
+}
+
+/// 仅更新 config.toml 中受管键与 `[tmodloader.server]`，保留其余注释与内容
+pub fn persist_server_settings(
+    path: &Path,
+    launcher_args: &[String],
+    extra_args: &[String],
+    settings: &ServerSettings,
+) -> Result<(), AppError> {
+    let raw = fs::read_to_string(path).map_err(|error| {
+        AppError::Config(format!("读取配置文件 {} 失败：{error}", path.display()))
+    })?;
+    let mut document = raw.parse::<DocumentMut>().map_err(|error| {
+        AppError::Config(format!("解析配置文件 {} 失败：{error}", path.display()))
+    })?;
+
+    let root = document.as_table_mut();
+    let tmodloader_item = root.entry("tmodloader").or_insert_with(|| Item::Table(Table::new()));
+    let tmodloader = tmodloader_item
+        .as_table_mut()
+        .ok_or_else(|| AppError::Config("[tmodloader] 不是有效的配置表".to_string()))?;
+
+    tmodloader.remove("args");
+    tmodloader.insert("launcher_args", value(string_array(launcher_args)));
+    tmodloader.insert("extra_args", value(string_array(extra_args)));
+
+    let serialized = toml::to_string(settings)
+        .map_err(|error| AppError::Config(format!("序列化服务端配置失败：{error}")))?;
+    let server_document = serialized
+        .parse::<DocumentMut>()
+        .map_err(|error| AppError::Config(format!("序列化服务端配置失败：{error}")))?;
+    let server_table = server_document.as_table().clone();
+    tmodloader.insert("server", Item::Table(server_table));
+
+    write_atomic(path, &document.to_string(), true)
+}
+
+fn string_array(values: &[String]) -> toml_edit::Array {
+    let mut array = toml_edit::Array::new();
+    for value in values {
+        array.push(value.clone());
+    }
+    array
+}
+
+fn write_atomic(path: &Path, content: &str, backup: bool) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| {
+        AppError::Config(format!("创建配置目录 {} 失败：{error}", parent.display()))
+    })?;
+
+    if backup && path.exists() {
+        let backup_path = path.with_extension("toml.bak");
+        if let Err(error) = fs::copy(path, &backup_path) {
+            tracing::warn!(path = %backup_path.display(), %error, "备份配置文件失败");
+        }
+    }
+
+    let temp_path = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    fs::write(&temp_path, content).map_err(|error| {
+        AppError::Config(format!("写入配置文件 {} 失败：{error}", temp_path.display()))
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(AppError::Config(format!("替换配置文件 {} 失败：{error}", path.display())));
+    }
+
+    Ok(())
+}
+
+impl AppConfig {
+    /// 配置文件所在绝对目录
+    pub fn config_dir(&self) -> PathBuf {
+        let source = if self.source_path.as_os_str().is_empty() {
+            Self::path()
+        } else {
+            self.source_path.clone()
+        };
+        let parent = source
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::canonicalize(parent)
+            .or_else(|_| env::current_dir().map(|cwd| cwd.join(parent)))
+            .unwrap_or_else(|_| parent.to_path_buf())
+    }
+
+    /// 配置文件绝对路径
+    pub fn config_file_path(&self) -> PathBuf {
+        let source = if self.source_path.as_os_str().is_empty() {
+            Self::path()
+        } else {
+            self.source_path.clone()
+        };
+        if source.is_absolute() {
+            source
+        } else {
+            env::current_dir().map(|cwd| cwd.join(&source)).unwrap_or(source)
+        }
     }
 }
 
@@ -610,6 +813,90 @@ mod tests {
         assert_eq!(
             fs::canonicalize(Path::new(&loaded.tmodloader.executable)).unwrap(),
             fs::canonicalize(server_dir.join("run.sh")).unwrap()
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_args_and_serverconfig() {
+        let root = env::temp_dir().join(format!("tmodix-migrate-{}", Uuid::new_v4()));
+        let server_dir = root.join("server");
+        fs::create_dir_all(&server_dir).unwrap();
+        fs::write(server_dir.join("dotnet.exe"), "bin").unwrap();
+        fs::write(
+            server_dir.join("serverconfig.txt"),
+            "priority=1\nport=9000\nmodpath=C:/Mods\ncustom=future\n# comment\n",
+        )
+        .unwrap();
+
+        let path = root.join("config.toml");
+        let raw = format!(
+            "[auth]\njwt_secret = \"secret\"\n\n[tmodloader]\nserver_dir = \"{}\"\nexecutable = \"dotnet.exe\"\nargs = [\"tModLoader.dll\", \"-server\", \"-config\", \"serverconfig.txt\", \"-world\", \"Worlds/A.wld\", \"-port\", \"7000\", \"-secure\"]\n",
+            server_dir.to_string_lossy().replace('\\', "/")
+        );
+        fs::write(&path, raw).unwrap();
+
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert!(loaded.tmodloader.args.is_empty());
+        assert_eq!(
+            loaded.tmodloader.launcher_args,
+            vec!["tModLoader.dll".to_string(), "-server".to_string()]
+        );
+        assert_eq!(loaded.tmodloader.server.world, "Worlds/A.wld");
+        assert_eq!(loaded.tmodloader.server.port, 7000);
+        assert_eq!(loaded.tmodloader.server.priority, Some(1));
+        assert!(loaded.tmodloader.server.secure);
+        assert_eq!(
+            loaded.tmodloader.server.extra_config,
+            vec!["modpath=C:/Mods".to_string(), "custom=future".to_string()]
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persists_server_settings_and_preserves_comments() {
+        let root = env::temp_dir().join(format!("tmodix-save-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let raw = "# 顶部注释\n[auth]\njwt_secret = \"secret\"\n\n[tmodloader]\n# 保留此注释\nserver_dir = \"\"\nexecutable = \"\"\nargs = [\"tModLoader.dll\"]\n";
+        fs::write(&path, raw).unwrap();
+
+        let mut settings = ServerSettings {
+            world: "C:/Worlds/Test.wld".to_string(),
+            port: 7001,
+            maxplayers: 16,
+            steam: domain::TriState::Enabled,
+            lobby: "friends".to_string(),
+            ..ServerSettings::default()
+        };
+        settings.journey_permissions.godmode = Some(2);
+        persist_server_settings(
+            &path,
+            &["tModLoader.dll".to_string(), "-server".to_string()],
+            &[],
+            &settings,
+        )
+        .unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("# 顶部注释"));
+        assert!(written.contains("# 保留此注释"));
+        assert!(!written.contains("\nargs ="));
+        assert!(written.contains("launcher_args ="));
+        assert!(written.contains("launcher_args"));
+        assert!(written.contains("journey_permissions"));
+
+        let loaded = AppConfig::load_from(&path).unwrap();
+        assert_eq!(loaded.tmodloader.server.port, 7001);
+        assert_eq!(loaded.tmodloader.server.maxplayers, 16);
+        assert_eq!(loaded.tmodloader.server.world, "C:/Worlds/Test.wld");
+        assert_eq!(loaded.tmodloader.server.steam, domain::TriState::Enabled);
+        assert_eq!(loaded.tmodloader.server.journey_permissions.godmode, Some(2));
+        assert_eq!(
+            loaded.tmodloader.launcher_args,
+            vec!["tModLoader.dll".to_string(), "-server".to_string()]
         );
 
         fs::remove_dir_all(root).unwrap();

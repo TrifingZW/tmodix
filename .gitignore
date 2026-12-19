@@ -4,6 +4,7 @@
 
 # 运行时产物
 /logs/
+/runtime/
 /tmodix.db*
 
 # 本地生成的 TLS 私钥

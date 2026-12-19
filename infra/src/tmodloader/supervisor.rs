@@ -6,7 +6,8 @@ use std::{
 
 use domain::{
     ConsoleSnapshot, DomainError, LogLine, LogStream, ParseStatus, Player, PlayerSnapshot,
-    PlayerSource, ProcessState, ProcessStatus, Readiness, ServerEvent,
+    PlayerSource, ProcessState, ProcessStatus, Readiness, ServerEvent, ServerSettings,
+    build_launch_plan,
     command::{normalize_console_line, parse_player_line, parse_players_summary},
 };
 use tokio::{
@@ -21,7 +22,7 @@ use crate::{
     error::AppError,
     tmodloader::{
         log::ConsoleLog,
-        process::{ProcessEvent, kill_process_tree, spawn_process},
+        process::{ProcessEvent, kill_process_tree, spawn_process, write_generated_config},
     },
 };
 
@@ -49,6 +50,7 @@ struct SharedState {
     status: ProcessStatus,
     logs: VecDeque<LogLine>,
     players: PlayerSnapshot,
+    applied_revision: u64,
 }
 
 struct ProcessHandle {
@@ -69,6 +71,11 @@ enum ActorCommand {
     },
     RefreshPlayers {
         reply: oneshot::Sender<Result<PlayerSnapshot, AppError>>,
+    },
+    UpdateServerSettings {
+        settings: Box<ServerSettings>,
+        revision: u64,
+        reply: oneshot::Sender<Result<(), AppError>>,
     },
     Close {
         reply: oneshot::Sender<()>,
@@ -112,6 +119,9 @@ struct Actor {
     retry_at: Option<Instant>,
     next_players_poll: Option<Instant>,
     pending_players: Option<PendingPlayers>,
+    settings: ServerSettings,
+    settings_revision: u64,
+    applied_revision: u64,
 }
 
 impl TmodloaderHandle {
@@ -124,8 +134,10 @@ impl TmodloaderHandle {
             status: ProcessStatus::default(),
             logs: VecDeque::new(),
             players: PlayerSnapshot::default(),
+            applied_revision: 0,
         }));
 
+        let settings = config.server.clone();
         let (proc_tx, proc_rx) = mpsc::channel(1024);
         let actor = Actor {
             config,
@@ -146,6 +158,9 @@ impl TmodloaderHandle {
             retry_at: None,
             next_players_poll: None,
             pending_players: None,
+            settings,
+            settings_revision: 0,
+            applied_revision: 0,
         };
 
         tokio::spawn(actor.run(commands, proc_rx));
@@ -210,6 +225,26 @@ impl TmodloaderHandle {
     /// 查询在线玩家
     pub async fn refresh_players(&self) -> Result<PlayerSnapshot, AppError> {
         self.request(|reply| ActorCommand::RefreshPlayers {
+            reply,
+        })
+        .await
+    }
+
+    /// 获取当前已应用到启动快照的配置修订号
+    pub fn applied_revision(&self) -> u64 {
+        let shared = self.shared.read().unwrap_or_else(|error| error.into_inner());
+        shared.applied_revision
+    }
+
+    /// 更新后续启动使用的服务端配置（不影响正在运行的进程）
+    pub async fn update_server_settings(
+        &self,
+        settings: ServerSettings,
+        revision: u64,
+    ) -> Result<(), AppError> {
+        self.request(|reply| ActorCommand::UpdateServerSettings {
+            settings: Box::new(settings),
+            revision,
             reply,
         })
         .await
@@ -321,6 +356,15 @@ impl Actor {
                 reply,
             } => {
                 self.handle_refresh_players(reply).await;
+            }
+            ActorCommand::UpdateServerSettings {
+                settings,
+                revision,
+                reply,
+            } => {
+                self.settings = *settings;
+                self.settings_revision = revision;
+                let _ = reply.send(Ok(()));
             }
             ActorCommand::Close {
                 reply,
@@ -512,14 +556,39 @@ impl Actor {
 
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
-        match spawn_process(&self.config, generation, self.proc_tx.clone()).await {
-            Ok((pid, stdin)) => {
+        let config_path = self.config.runtime_dir.join("serverconfig.generated.txt");
+        let launch_result: Result<(u32, ChildStdin, std::path::PathBuf), AppError> = async {
+            let plan = build_launch_plan(
+                &self.settings,
+                &self.config.launcher_args,
+                &self.config.extra_args,
+                &config_path,
+            )
+            .map_err(AppError::from)?;
+            write_generated_config(&config_path, &plan.config_content).await?;
+            let (pid, stdin) =
+                spawn_process(&self.config, &plan.argv, generation, self.proc_tx.clone()).await?;
+            Ok((pid, stdin, config_path))
+        }
+        .await;
+
+        match launch_result {
+            Ok((pid, stdin, config_path)) => {
                 self.process = Some(ProcessHandle {
                     stdin,
                     pid,
                 });
                 self.status.pid = Some(pid);
+                self.applied_revision = self.settings_revision;
+                {
+                    let mut shared = self.shared.write().unwrap_or_else(|error| error.into_inner());
+                    shared.applied_revision = self.applied_revision;
+                }
                 self.emit_status();
+                self.emit_log(
+                    LogStream::System,
+                    format!("已生成服务端配置：{}", config_path.display()),
+                );
                 self.emit_log(LogStream::System, format!("已启动 tModLoader 进程（PID {pid}）"));
                 Ok(())
             }
@@ -530,10 +599,7 @@ impl Actor {
                 self.status.pid = None;
                 self.status.detail = Some("启动失败，请检查 tModLoader 配置与日志".to_string());
                 self.emit_status();
-                self.emit_log(
-                    LogStream::System,
-                    "启动 tModLoader 失败，请检查服务器路径、启动程序与权限".to_string(),
-                );
+                self.emit_log(LogStream::System, format!("启动 tModLoader 失败：{error}"));
                 Err(error)
             }
         }
@@ -1072,6 +1138,7 @@ mod tests {
             status: ProcessStatus::default(),
             logs: VecDeque::new(),
             players: PlayerSnapshot::default(),
+            applied_revision: 0,
         }));
         let (proc_tx, _) = mpsc::channel(4);
 
@@ -1094,6 +1161,9 @@ mod tests {
             retry_at: None,
             next_players_poll: None,
             pending_players: None,
+            settings: ServerSettings::default(),
+            settings_revision: 0,
+            applied_revision: 0,
         }
     }
 

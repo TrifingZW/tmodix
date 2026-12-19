@@ -1,7 +1,7 @@
 use std::{path::Path, process::Stdio};
 
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, Command},
 };
 
@@ -32,6 +32,7 @@ pub(crate) enum ProcessEvent {
 /// 启动 tModLoader 子进程
 pub(crate) async fn spawn_process(
     config: &TmodloaderConfig,
+    argv: &[String],
     generation: u64,
     event_tx: tokio::sync::mpsc::Sender<ProcessEvent>,
 ) -> Result<(u32, ChildStdin), AppError> {
@@ -42,7 +43,7 @@ pub(crate) async fn spawn_process(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
 
-    let mut command = build_command(executable, &extension, &config.args);
+    let mut command = build_command(executable, &extension, argv);
     command
         .current_dir(&config.server_dir)
         .stdin(Stdio::piped())
@@ -86,6 +87,53 @@ pub(crate) async fn spawn_process(
     });
 
     Ok((pid, stdin))
+}
+
+/// 原子写入服务端生成的 serverconfig 文件
+pub(crate) async fn write_generated_config(path: &Path, content: &str) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|error| AppError::Process(format!("创建运行期配置目录失败：{error}")))?;
+
+    let temp_path = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    let mut file = tokio::fs::File::create(&temp_path)
+        .await
+        .map_err(|error| AppError::Process(format!("创建服务端配置文件失败：{error}")))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) =
+            tokio::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600)).await
+        {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            return Err(AppError::Process(format!("设置服务端配置文件权限失败：{error}")));
+        }
+    }
+
+    if let Err(error) = file.write_all(content.as_bytes()).await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::Process(format!("写入服务端配置文件失败：{error}")));
+    }
+    if let Err(error) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::Process(format!("刷新服务端配置文件失败：{error}")));
+    }
+    drop(file);
+
+    if let Err(error) = tokio::fs::rename(&temp_path, path).await {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(AppError::Process(format!("替换服务端配置文件失败：{error}")));
+    }
+
+    Ok(())
 }
 
 fn build_command(executable: &Path, extension: &str, args: &[String]) -> Command {
