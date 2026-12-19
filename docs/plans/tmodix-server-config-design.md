@@ -330,3 +330,18 @@ LaunchPlan {
 3. `launcher_args`、`extra_args`、`extra_config` 是否仅由 `config.toml` 维护、“服务器配置”页只读展示（推荐）；还是提供在线编辑入口。
 4. 确认纳入 `-steam` / `-nosteam` / `-lobby`、`-savedirectory` / `-tmlsavedirectory` 等与 Steam / 存档目录相关的启动参数并配警告（推荐），而非视为 MOD 配置而排除。
 5. 配置保存后默认仅提示“重启生效”，同时提供“保存并重启服务器”（推荐）；还是保存即自动重启。
+
+## 10. 高级抽象升级：世界选择与路径浏览（已实现）
+
+- **世界语义模式**：“服务器配置”页将 `world` / `autocreate` 组合升级为四种来源模式：
+  - `existing`：选择已有世界，从服务端发现的世界列表中选择并支持按名称或路径搜索；列表包含世界目录中的 `.wld` 文件以及位于目录外的当前世界。
+  - `create`：新建世界，填写世界名称、种子、难度、大小与世界目录后，按 `derive_world_path` 自动推导 `.wld` 路径并写入 `world`，避免手动输入路径。
+  - `interactive`：不指定世界与自动创建，启动后由控制台选择。
+  - `manual`：高级手动路径，通过文件选择器选择 `.wld` 文件。
+- **世界目录解析**：优先 `worldpath`（相对路径按 `server_dir` 解析）；否则若设置 `tmlsavedirectory` 取其 `Worlds`；否则由 `savedirectory`（或系统默认 Terraria 存档根目录）追加 `tModLoader/Worlds` 推导。
+- **资源发现 API（均要求管理员权限）**：
+  - `list_worlds(WorldQuery) -> WorldListing`：只读扫描世界文件，返回世界目录、目录是否存在及世界名称、路径、大小、修改时间、是否位于世界目录内。
+  - `browse_paths(path, include_files, extensions) -> PathListing`：只读浏览目录；返回当前路径、上级路径、子目录与扩展名过滤后的文件，单次最多 2000 项并标记截断。
+- **路径选择器**：所有目录字段（`worldpath`、`savedirectory`、`tmlsavedirectory`）使用目录选择对话框，`banlist` 与手动世界路径使用文件选择对话框（分别过滤 `.txt` 与 `.wld`）；选择目录后刷新世界列表。
+- **安全边界**：浏览接口只读取文件元数据与目录项，不创建或修改任何文件；拒绝控制字符路径；列表请求同样校验管理员会话与同源策略。
+- **验证补充**：`worldname` 禁止路径分隔符；前端在 `existing` / `manual` / `create` 模式下分别校验已选世界、手动路径或世界名称/大小，并自动保持 `world` 与 `autocreate` 组合一致。
