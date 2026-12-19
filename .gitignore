@@ -6,6 +6,7 @@
 /logs/
 /runtime/
 /tmodix.db*
+*.toml.bak
 
 # 本地生成的 TLS 私钥
 /self_signed_certs/*.key
