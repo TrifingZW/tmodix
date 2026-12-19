@@ -21,6 +21,13 @@
   border: 1px solid var(--tm-color-outline-variant);
 }
 
+.tm-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--tm-space-3);
+}
+
 .tm-card__title {
   margin: 0;
   font-size: var(--tm-type-title-medium-size);
@@ -51,6 +58,16 @@
 .tm-chip .tm-icon {
   width: 18px;
   height: 18px;
+}
+
+.tm-chip__spinner {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--tm-shape-full);
+  animation: tm-spin 0.9s linear infinite;
 }
 
 .tm-chip--neutral {

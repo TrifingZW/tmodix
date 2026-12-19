@@ -1,14 +1,13 @@
 use api::tmodloader::{LogStream, ParseStatus, ProcessState, ProcessStatus, Readiness};
 use leptos::prelude::*;
 use ui::{
-    Banner, BannerVariant, Button, ButtonVariant, Card, CardVariant, Chip, ChipVariant,
-    ConsoleLine, ConsoleSurface, ConsoleTone, EmptyState, Icon, IconName, ProgressIndicator,
-    PropertyItem, PropertyList,
+    Button, ButtonVariant, Card, CardVariant, Chip, ChipVariant, ConsoleLine, ConsoleSurface,
+    ConsoleTone, EmptyState, Icon, IconName, PropertyItem, PropertyList,
 };
 
 use crate::state::{
-    AuthStore, ConnectionState, Feedback, LiveStore, format_datetime, format_time, format_uptime,
-    handle_error,
+    AuthStore, ClockStore, ConnectionState, Feedback, LiveStore, format_datetime, format_time,
+    format_uptime_at, handle_error,
 };
 
 fn state_chip(state: ProcessState) -> (&'static str, ChipVariant, IconName) {
@@ -34,7 +33,6 @@ fn log_tone(stream: LogStream) -> ConsoleTone {
 fn run_control(
     action: &'static str,
     busy: RwSignal<Option<&'static str>>,
-    live: LiveStore,
     feedback: Feedback,
     auth: AuthStore,
 ) -> Callback<()> {
@@ -43,9 +41,6 @@ fn run_control(
             return;
         }
         busy.set(Some(action));
-        let live = live;
-        let feedback = feedback;
-        let auth = auth;
 
         leptos::task::spawn_local(async move {
             let result = match action {
@@ -55,14 +50,11 @@ fn run_control(
             };
 
             match result {
-                Ok(status) => {
-                    live.status.set(status);
-                    feedback.show(match action {
-                        "start" => "已发送启动请求",
-                        "stop" => "已发送停止请求",
-                        _ => "已发送重启请求",
-                    });
-                }
+                Ok(_) => feedback.show(match action {
+                    "start" => "已发送启动请求",
+                    "stop" => "已发送停止请求",
+                    _ => "已发送重启请求",
+                }),
                 Err(error) => handle_error(error, &feedback, &auth),
             }
             busy.set(None);
@@ -74,87 +66,51 @@ fn run_control(
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let live = expect_context::<LiveStore>();
+    let clock = expect_context::<ClockStore>();
     let feedback = expect_context::<Feedback>();
     let auth = expect_context::<AuthStore>();
     let busy = RwSignal::new(Option::<&'static str>::None);
+    let scroll_ref = NodeRef::<leptos::html::Div>::new();
 
-    let start_click = run_control("start", busy, live, feedback, auth);
-    let stop_click = run_control("stop", busy, live, feedback, auth);
-    let restart_click = run_control("restart", busy, live, feedback, auth);
+    let start_click = run_control("start", busy, feedback, auth);
+    let stop_click = run_control("stop", busy, feedback, auth);
+    let restart_click = run_control("restart", busy, feedback, auth);
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        Effect::new(move |_| {
+            let _ = live.logs.get();
+            if let Some(element) = scroll_ref.get() {
+                element.set_scroll_top(element.scroll_height());
+            }
+        });
+    }
+
+    let status_extra = view! {
+        {move || {
+            let (label, variant, icon, loading) = dashboard_status(live, busy.get());
+            view! {
+                <Chip
+                    label=label.to_string()
+                    variant=variant
+                    icon=icon
+                    loading=loading
+                />
+            }
+        }}
+    }
+    .into_any();
 
     view! {
-        <div class="tm-page">
-            <Card variant=CardVariant::Elevated title="服务器状态".to_string()>
-                <div class="tm-cluster">
-                    {move || {
-                        let state = live.status.get().state;
-                        let (label, variant, icon) = state_chip(state);
-                        view! {
-                            <Chip
-                                label=label.to_string()
-                                variant=variant
-                                icon=icon
-                            />
-                        }
-                    }}
-                    {move || {
-                        let status = live.status.get();
-                        (status.readiness == Some(Readiness::TimedOut))
-                            .then(|| {
-                                view! {
-                                    <Chip
-                                        label="就绪未确认".to_string()
-                                        variant=ChipVariant::Tertiary
-                                        icon=IconName::Warning
-                                    />
-                                }
-                            })
-                    }}
-                </div>
-
-                {move || {
-                    if live.connection.get() != ConnectionState::Connected {
-                        view! {
-                            <Banner
-                                variant=BannerVariant::Warning
-                                message="实时连接未建立，状态与日志可能不是最新数据".to_string()
-                            />
-                        }
-                        .into_any()
-                    } else if !live.loaded.get() {
-                        view! { <ProgressIndicator label="正在加载服务器状态…".to_string()/> }
-                            .into_any()
-                    } else {
-                        match live.status.get().state {
-                            ProcessState::Failed | ProcessState::Crashed => {
-                                let detail = live
-                                    .status
-                                    .get()
-                                    .detail
-                                    .unwrap_or_else(|| "服务器出现异常".to_string());
-                                view! {
-                                    <Banner
-                                        variant=BannerVariant::Error
-                                        message=detail
-                                    />
-                                }
-                                .into_any()
-                            }
-                            _ => ().into_any(),
-                        }
-                    }
-                }}
-
+        <div class="tm-page tm-dashboard">
+            <Card
+                variant=CardVariant::Elevated
+                title="服务器状态".to_string()
+                header_extra=status_extra
+            >
                 {move || {
                     let status = live.status.get();
                     let busy_now = busy.get();
-                    let processing = busy_now.is_some()
-                        || matches!(
-                            status.state,
-                            ProcessState::Starting
-                                | ProcessState::Stopping
-                                | ProcessState::Restarting
-                        );
                     let start_disabled = busy_now.is_some()
                         || !matches!(
                             status.state,
@@ -170,6 +126,7 @@ pub fn DashboardPage() -> impl IntoView {
                             <Button
                                 variant=ButtonVariant::Filled
                                 disabled=start_disabled
+                                loading=busy_now == Some("start")
                                 on_click=start_click
                             >
                                 <Icon name=IconName::Play/>
@@ -178,6 +135,7 @@ pub fn DashboardPage() -> impl IntoView {
                             <Button
                                 variant=ButtonVariant::ErrorOutlined
                                 disabled=stop_disabled
+                                loading=busy_now == Some("stop")
                                 on_click=stop_click
                             >
                                 <Icon name=IconName::Stop/>
@@ -186,18 +144,13 @@ pub fn DashboardPage() -> impl IntoView {
                             <Button
                                 variant=ButtonVariant::Tonal
                                 disabled=restart_disabled
+                                loading=busy_now == Some("restart")
                                 on_click=restart_click
                             >
                                 <Icon name=IconName::Refresh/>
                                 "重启"
                             </Button>
                         </div>
-                        {processing
-                            .then(|| {
-                                view! {
-                                    <ProgressIndicator label="正在处理进程操作…".to_string()/>
-                                }
-                            })}
                     }
                 }}
             </Card>
@@ -206,7 +159,8 @@ pub fn DashboardPage() -> impl IntoView {
                 <Card variant=CardVariant::Outlined title="进程详情".to_string()>
                     {move || {
                         let status = live.status.get();
-                        let items = status_items(&status);
+                        let now = clock.now.get();
+                        let items = status_items(&status, now);
                         view! { <PropertyList items=items/> }
                     }}
                 </Card>
@@ -265,54 +219,121 @@ pub fn DashboardPage() -> impl IntoView {
 
             <Card
                 variant=CardVariant::Outlined
+                class="tm-dashboard__output".to_string()
                 title="最近输出".to_string()
                 subtitle="完整实时日志请前往控制台页面".to_string()
             >
-                {move || {
-                    let logs = live.logs.get();
-                    if logs.is_empty() {
-                        view! {
-                            <EmptyState
-                                title="暂无日志".to_string()
-                                message="启动 tModLoader 服务器后，控制台输出会显示在这里。".to_string()
-                                icon=IconName::Console
-                            />
+                <div class="tm-dashboard__log">
+                    {move || {
+                        let logs = live.logs.get();
+                        if logs.is_empty() {
+                            view! {
+                                <EmptyState
+                                    title="暂无日志".to_string()
+                                    message="启动 tModLoader 服务器后，控制台输出会显示在这里。".to_string()
+                                    icon=IconName::Console
+                                />
+                            }
+                            .into_any()
+                        } else {
+                            let recent: Vec<_> = logs
+                                .iter()
+                                .rev()
+                                .take(200)
+                                .rev()
+                                .cloned()
+                                .collect();
+                            view! {
+                                <ConsoleSurface
+                                    label="最近输出".to_string()
+                                    node_ref=scroll_ref
+                                >
+                                    {recent
+                                        .into_iter()
+                                        .map(|line| {
+                                            view! {
+                                                <ConsoleLine
+                                                    time=format_time(line.timestamp)
+                                                    text=line.text
+                                                    tone=log_tone(line.stream)
+                                                />
+                                            }
+                                        })
+                                        .collect_view()}
+                                </ConsoleSurface>
+                            }
+                            .into_any()
                         }
-                        .into_any()
-                    } else {
-                        let recent: Vec<_> = logs
-                            .iter()
-                            .rev()
-                            .take(6)
-                            .rev()
-                            .cloned()
-                            .collect();
-                        view! {
-                            <ConsoleSurface label="最近输出".to_string()>
-                                {recent
-                                    .into_iter()
-                                    .map(|line| {
-                                        view! {
-                                            <ConsoleLine
-                                                time=format_time(line.timestamp)
-                                                text=line.text
-                                                tone=log_tone(line.stream)
-                                            />
-                                        }
-                                    })
-                                    .collect_view()}
-                            </ConsoleSurface>
-                        }
-                        .into_any()
-                    }
-                }}
+                    }}
+                </div>
             </Card>
         </div>
     }
 }
 
-fn status_items(status: &ProcessStatus) -> Vec<PropertyItem> {
+fn dashboard_status(
+    live: LiveStore,
+    busy: Option<&'static str>,
+) -> (&'static str, ChipVariant, IconName, bool) {
+    match live.connection.get() {
+        ConnectionState::Connecting => {
+            return ("正在连接", ChipVariant::Tertiary, IconName::Refresh, true);
+        }
+        ConnectionState::Reconnecting => {
+            return ("连接断开，重连中", ChipVariant::Error, IconName::Warning, true);
+        }
+        ConnectionState::Closed => {
+            return ("连接已关闭", ChipVariant::Neutral, IconName::Close, false);
+        }
+        ConnectionState::Connected => {}
+    }
+
+    if !live.loaded.get() {
+        return ("正在加载", ChipVariant::Tertiary, IconName::Refresh, true);
+    }
+
+    let status = live.status.get();
+    if busy == Some("start") || status.state == ProcessState::Starting {
+        return ("正在启动", ChipVariant::Tertiary, IconName::Refresh, true);
+    }
+    if busy == Some("stop") || status.state == ProcessState::Stopping {
+        return ("正在停止", ChipVariant::Tertiary, IconName::Refresh, true);
+    }
+    if busy == Some("restart") || status.state == ProcessState::Restarting {
+        return ("正在重启", ChipVariant::Tertiary, IconName::Refresh, true);
+    }
+
+    match status.state {
+        ProcessState::Running if status.readiness == Some(Readiness::TimedOut) => {
+            ("运行中（就绪未确认）", ChipVariant::Tertiary, IconName::Warning, false)
+        }
+        ProcessState::Running => ("运行中", ChipVariant::Primary, IconName::Check, false),
+        ProcessState::Crashed => ("已崩溃", ChipVariant::Error, IconName::Error, false),
+        ProcessState::Failed => ("启动失败", ChipVariant::Error, IconName::Error, false),
+        ProcessState::Stopped => ("已停止", ChipVariant::Neutral, IconName::Stop, false),
+        ProcessState::Starting => ("正在启动", ChipVariant::Tertiary, IconName::Refresh, true),
+        ProcessState::Stopping => ("正在停止", ChipVariant::Tertiary, IconName::Refresh, true),
+        ProcessState::Restarting => ("正在重启", ChipVariant::Tertiary, IconName::Refresh, true),
+    }
+}
+
+fn status_items(status: &ProcessStatus, now: i64) -> Vec<PropertyItem> {
     let (state_label, _, _) = state_chip(status.state);
+    let active = matches!(
+        status.state,
+        ProcessState::Starting
+            | ProcessState::Running
+            | ProcessState::Stopping
+            | ProcessState::Restarting
+    );
+    let uptime = if active {
+        status
+            .started_at
+            .map(|started_at| format_uptime_at(started_at, now))
+            .unwrap_or_else(|| "—".to_string())
+    } else {
+        "—".to_string()
+    };
     let mut items = vec![
         PropertyItem::new("当前状态", state_label),
         PropertyItem::new(
@@ -323,10 +344,7 @@ fn status_items(status: &ProcessStatus) -> Vec<PropertyItem> {
             "启动时间",
             status.started_at.map(format_datetime).unwrap_or_else(|| "—".to_string()),
         ),
-        PropertyItem::new(
-            "运行时长",
-            status.started_at.map(format_uptime).unwrap_or_else(|| "—".to_string()),
-        ),
+        PropertyItem::new("运行时长", uptime),
         PropertyItem::new(
             "退出码",
             status.exit_code.map(|code| code.to_string()).unwrap_or_else(|| "—".to_string()),
@@ -335,7 +353,13 @@ fn status_items(status: &ProcessStatus) -> Vec<PropertyItem> {
     ];
 
     if let Some(next_retry_at) = status.next_retry_at {
-        items.push(PropertyItem::new("下次重试", format_datetime(next_retry_at)));
+        let remaining = next_retry_at.saturating_sub(now).max(0);
+        let label = if remaining == 0 {
+            format!("即将重试（{}）", format_datetime(next_retry_at))
+        } else {
+            format!("{remaining} 秒后（{}）", format_datetime(next_retry_at))
+        };
+        items.push(PropertyItem::new("下次重试", label));
     }
     if let Some(readiness) = status.readiness {
         let label = match readiness {

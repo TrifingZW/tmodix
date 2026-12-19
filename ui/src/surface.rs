@@ -28,6 +28,7 @@ pub fn Card(
     #[prop(optional)] title: Option<String>,
     #[prop(optional)] subtitle: Option<String>,
     #[prop(optional)] class: String,
+    #[prop(optional)] header_extra: Option<AnyView>,
     children: Children,
 ) -> impl IntoView {
     let mut card_class = format!("tm-card tm-card--{}", variant.class());
@@ -40,11 +41,14 @@ pub fn Card(
         <section class=card_class>
             {title.map(|title| {
                 view! {
-                    <header class="tm-stack tm-stack--tight">
-                        <h2 class="tm-card__title">{title}</h2>
-                        {subtitle.map(|subtitle| {
-                            view! { <p class="tm-card__subtitle">{subtitle}</p> }
-                        })}
+                    <header class="tm-card__header">
+                        <div class="tm-stack tm-stack--tight">
+                            <h2 class="tm-card__title">{title}</h2>
+                            {subtitle.map(|subtitle| {
+                                view! { <p class="tm-card__subtitle">{subtitle}</p> }
+                            })}
+                        </div>
+                        {header_extra}
                     </header>
                 }
             })}
@@ -80,12 +84,16 @@ pub fn Chip(
     label: String,
     #[prop(optional)] variant: ChipVariant,
     #[prop(optional)] icon: Option<IconName>,
+    #[prop(optional)] loading: bool,
 ) -> impl IntoView {
     let class = format!("tm-chip tm-chip--{}", variant.class());
 
     view! {
         <span class=class>
-            {icon.map(|icon| view! { <Icon name=icon/> })}
+            {loading
+                .then(|| view! { <span class="tm-chip__spinner" aria-hidden="true"></span> })}
+            {(!loading)
+                .then(|| icon.map(|icon| view! { <Icon name=icon/> }))}
             <span>{label}</span>
         </span>
     }
