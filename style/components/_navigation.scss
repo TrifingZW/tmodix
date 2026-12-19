@@ -1,7 +1,6 @@
 .tm-top-app-bar {
   grid-area: top;
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -35,6 +34,8 @@
   display: flex;
   align-items: stretch;
   justify-content: space-around;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--tm-color-surface-container);
   border-top: 1px solid var(--tm-color-outline-variant);
   z-index: 30;
