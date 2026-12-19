@@ -88,6 +88,7 @@ thiserror = "2.0.21"
 
 # 流与浏览器绑定
 futures-util = "0.3.34"
+js-sys = "0.3.107"
 send_wrapper = "0.6.0"
 web-sys = { version = "0.3.107", features = [
     "Element",

@@ -13,13 +13,17 @@ pub struct CurrentUser {
     pub username: String,
 }
 
-/// 读取当前登录用户
+/// 读取当前登录用户；未登录时返回 `None`
 #[server]
-pub async fn get_current_user() -> Result<CurrentUser, ServerFnError> {
-    let claims = infra::context::claims().await.into_server_fn()?;
-
-    Ok(CurrentUser {
-        role: claims.role,
-        username: claims.username,
-    })
+pub async fn get_current_user() -> Result<Option<CurrentUser>, ServerFnError> {
+    match infra::context::claims().await {
+        Ok(claims) => Ok(Some(CurrentUser {
+            role: claims.role,
+            username: claims.username,
+        })),
+        Err(infra::AppError::Domain(
+            domain::DomainError::MissingToken | domain::DomainError::InvalidToken,
+        )) => Ok(None),
+        Err(error) => Err::<Option<CurrentUser>, _>(error).into_server_fn(),
+    }
 }

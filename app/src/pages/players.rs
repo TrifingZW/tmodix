@@ -16,7 +16,6 @@ fn run_spec(
     spec: CommandSpec,
     args: BTreeMap<String, ArgValue>,
     executing: RwSignal<bool>,
-    live: LiveStore,
     feedback: Feedback,
     auth: AuthStore,
 ) {
@@ -28,10 +27,7 @@ fn run_spec(
     let command_id = spec.id.clone();
     leptos::task::spawn_local(async move {
         match api::tmodloader::execute_capability(command_id, args).await {
-            Ok(status) => {
-                live.status.set(status);
-                feedback.show(format!("已发送：{title}"));
-            }
+            Ok(_) => feedback.show(format!("已发送：{title}")),
             Err(error) => handle_error(error, &feedback, &auth),
         }
         executing.set(false);
@@ -64,15 +60,11 @@ pub fn PlayersPage() -> impl IntoView {
             return;
         }
         refreshing.set(true);
-        let live = live;
         let feedback = feedback;
         let auth = auth;
         leptos::task::spawn_local(async move {
             match api::tmodloader::refresh_players().await {
-                Ok(snapshot) => {
-                    live.players.set(snapshot);
-                    feedback.show("已刷新在线玩家列表");
-                }
+                Ok(_) => feedback.show("已刷新在线玩家列表"),
                 Err(error) => handle_error(error, &feedback, &auth),
             }
             refreshing.set(false);
@@ -301,7 +293,6 @@ pub fn PlayersPage() -> impl IntoView {
                                                     spec_click.clone(),
                                                     args,
                                                     executing,
-                                                    live,
                                                     feedback,
                                                     auth,
                                                 );
@@ -353,7 +344,6 @@ pub fn PlayersPage() -> impl IntoView {
                     .collect::<Vec<_>>();
                 let title = format!("执行：{}", spec.title);
                 let spec_for_submit = spec.clone();
-                let live_submit = live;
                 let feedback_submit = feedback;
                 let auth_submit = auth;
                 let on_submit = Callback::new(move |args: BTreeMap<String, ArgValue>| {
@@ -364,7 +354,6 @@ pub fn PlayersPage() -> impl IntoView {
                             spec_for_submit.clone(),
                             args,
                             executing,
-                            live_submit,
                             feedback_submit,
                             auth_submit,
                         );
@@ -404,7 +393,6 @@ pub fn PlayersPage() -> impl IntoView {
                     .clone()
                     .unwrap_or_else(|| format!("确认执行“{}”？", spec.title));
                 let destructive = is_destructive(&spec);
-                let live_confirm = live;
                 let feedback_confirm = feedback;
                 let auth_confirm = auth;
                 let spec_confirm = spec.clone();
@@ -414,7 +402,6 @@ pub fn PlayersPage() -> impl IntoView {
                         spec_confirm.clone(),
                         args_confirm.clone(),
                         executing,
-                        live_confirm,
                         feedback_confirm,
                         auth_confirm,
                     );

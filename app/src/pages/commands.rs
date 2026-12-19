@@ -16,7 +16,6 @@ fn run_capability(
     spec: CommandSpec,
     args: BTreeMap<String, api::tmodloader::ArgValue>,
     executing: RwSignal<bool>,
-    live: LiveStore,
     feedback: Feedback,
     auth: AuthStore,
 ) {
@@ -28,10 +27,7 @@ fn run_capability(
     let command_id = spec.id.clone();
     leptos::task::spawn_local(async move {
         match api::tmodloader::execute_capability(command_id, args).await {
-            Ok(status) => {
-                live.status.set(status);
-                feedback.show(format!("已发送：{title}"));
-            }
+            Ok(_) => feedback.show(format!("已发送：{title}")),
             Err(error) => handle_error(error, &feedback, &auth),
         }
         executing.set(false);
@@ -213,7 +209,6 @@ pub fn CommandsPage() -> impl IntoView {
                                     .map(|player| player.name)
                                     .collect::<Vec<_>>();
                                 let spec_for_submit = spec.clone();
-                                let live_submit = live;
                                 let feedback_submit = feedback;
                                 let auth_submit = auth;
                                 let on_submit = Callback::new(
@@ -226,7 +221,6 @@ pub fn CommandsPage() -> impl IntoView {
                                                 spec_for_submit.clone(),
                                                 args,
                                                 executing,
-                                                live_submit,
                                                 feedback_submit,
                                                 auth_submit,
                                             );
@@ -313,7 +307,6 @@ pub fn CommandsPage() -> impl IntoView {
                     .clone()
                     .unwrap_or_else(|| format!("确认执行“{}”？", spec.title));
                 let destructive = is_destructive(&spec);
-                let live_confirm = live;
                 let feedback_confirm = feedback;
                 let auth_confirm = auth;
                 let spec_confirm = spec.clone();
@@ -323,7 +316,6 @@ pub fn CommandsPage() -> impl IntoView {
                         spec_confirm.clone(),
                         args_confirm.clone(),
                         executing,
-                        live_confirm,
                         feedback_confirm,
                         auth_confirm,
                     );

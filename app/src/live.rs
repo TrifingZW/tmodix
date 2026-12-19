@@ -11,8 +11,8 @@ pub fn AuthLoader() -> impl IntoView {
         let auth = expect_context::<AuthStore>();
         leptos::task::spawn_local(async move {
             match api::user::get_current_user().await {
-                Ok(user) => auth.state.set(AuthState::Authenticated(user)),
-                Err(_) => auth.state.set(AuthState::Unauthenticated),
+                Ok(Some(user)) => auth.state.set(AuthState::Authenticated(user)),
+                Ok(None) | Err(_) => auth.state.set(AuthState::Unauthenticated),
             }
         });
     }
@@ -30,6 +30,8 @@ pub fn LiveConnection() -> impl IntoView {
         use send_wrapper::SendWrapper;
         use wasm_bindgen::{JsCast, closure::Closure};
         use web_sys::{Event, EventSource, MessageEvent};
+
+        use crate::live::scheduler::FrameScheduler;
 
         type Slot = SendWrapper<
             Rc<
@@ -69,7 +71,11 @@ pub fn LiveConnection() -> impl IntoView {
                         live.connection.set(ConnectionState::Reconnecting);
                         return;
                     };
-
+                    let Some(window) = web_sys::window() else {
+                        live.connection.set(ConnectionState::Reconnecting);
+                        return;
+                    };
+                    let scheduler = FrameScheduler::new(window, live);
                     live.connection.set(ConnectionState::Connecting);
 
                     let live_open = live;
@@ -77,7 +83,7 @@ pub fn LiveConnection() -> impl IntoView {
                         live_open.connection.set(ConnectionState::Connected);
                     });
 
-                    let live_message = live;
+                    let message_scheduler = Rc::clone(&scheduler);
                     let on_message =
                         Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
                             let Some(data) = event.data().as_string() else {
@@ -86,7 +92,7 @@ pub fn LiveConnection() -> impl IntoView {
                             if let Ok(parsed) =
                                 serde_json::from_str::<api::tmodloader::ServerEvent>(&data)
                             {
-                                live_message.apply(parsed);
+                                message_scheduler.ingest(parsed);
                             }
                         });
 
@@ -117,4 +123,155 @@ pub fn LiveConnection() -> impl IntoView {
     }
 
     view! { <span class="tm-visually-hidden" aria-hidden="true"></span> }
+}
+
+/// SSE 事件聚合与按帧提交
+///
+/// 网络回调只做轻量解析与有界缓冲，实际的响应式状态更新通过
+/// `requestAnimationFrame` 合并到每个可视帧一次；标签页后台时浏览器暂停回调，
+/// 因此不会在恢复前台时触发海量同步 DOM 更新。
+#[cfg(target_arch = "wasm32")]
+mod scheduler {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::VecDeque,
+        rc::Rc,
+    };
+
+    use api::tmodloader::{LogLine, ServerEvent};
+    use wasm_bindgen::{JsCast, closure::Closure};
+    use web_sys::Window;
+
+    use crate::state::{LiveStore, MAX_CLIENT_LOGS};
+
+    struct IngestState {
+        live: LiveStore,
+        seen_seq: u64,
+        pending_logs: VecDeque<LogLine>,
+    }
+
+    pub(super) struct FrameScheduler {
+        window: Window,
+        state: Rc<RefCell<IngestState>>,
+        frame_id: Rc<Cell<Option<i32>>>,
+        callback: Closure<dyn FnMut(f64)>,
+    }
+
+    impl FrameScheduler {
+        pub(super) fn new(window: Window, live: LiveStore) -> Rc<Self> {
+            let state = Rc::new(RefCell::new(IngestState {
+                live,
+                seen_seq: 0,
+                pending_logs: VecDeque::new(),
+            }));
+            let frame_id = Rc::new(Cell::new(None));
+
+            let callback_state = Rc::clone(&state);
+            let callback_frame = Rc::clone(&frame_id);
+            let callback = Closure::<dyn FnMut(f64)>::new(move |_| {
+                callback_frame.set(None);
+                flush_logs(&callback_state);
+            });
+
+            Rc::new(Self {
+                window,
+                state,
+                frame_id,
+                callback,
+            })
+        }
+
+        pub(super) fn ingest(&self, event: ServerEvent) {
+            let mut state = self.state.borrow_mut();
+            match event {
+                ServerEvent::Snapshot {
+                    seq,
+                    status,
+                    logs,
+                    players,
+                } => {
+                    state.seen_seq = seq;
+                    state.pending_logs.clear();
+                    let live = state.live;
+                    drop(state);
+                    live.replace_snapshot(seq, status, logs, players);
+                }
+                ServerEvent::Log {
+                    seq,
+                    timestamp,
+                    stream,
+                    text,
+                } => {
+                    if seq <= state.seen_seq {
+                        return;
+                    }
+                    state.seen_seq = seq;
+                    state.pending_logs.push_back(LogLine {
+                        seq,
+                        timestamp,
+                        stream,
+                        text,
+                    });
+                    while state.pending_logs.len() > MAX_CLIENT_LOGS {
+                        state.pending_logs.pop_front();
+                    }
+                    drop(state);
+                    self.schedule();
+                }
+                ServerEvent::Status {
+                    seq,
+                    status,
+                } => {
+                    if seq <= state.seen_seq {
+                        return;
+                    }
+                    state.seen_seq = seq;
+                    let live = state.live;
+                    drop(state);
+                    live.apply_status(seq, status);
+                }
+                ServerEvent::Players {
+                    seq,
+                    players,
+                } => {
+                    if seq <= state.seen_seq {
+                        return;
+                    }
+                    state.seen_seq = seq;
+                    let live = state.live;
+                    drop(state);
+                    live.apply_players(seq, players);
+                }
+            }
+        }
+
+        fn schedule(&self) {
+            if self.frame_id.get().is_some() {
+                return;
+            }
+            match self.window.request_animation_frame(self.callback.as_ref().unchecked_ref()) {
+                Ok(id) => self.frame_id.set(Some(id)),
+                Err(_) => flush_logs(&self.state),
+            }
+        }
+    }
+
+    impl Drop for FrameScheduler {
+        fn drop(&mut self) {
+            if let Some(id) = self.frame_id.take() {
+                let _ = self.window.cancel_animation_frame(id);
+            }
+        }
+    }
+
+    fn flush_logs(state: &Rc<RefCell<IngestState>>) {
+        let (logs, seq, live) = {
+            let mut state = state.borrow_mut();
+            let logs = std::mem::take(&mut state.pending_logs);
+            (logs, state.seen_seq, state.live)
+        };
+        if !logs.is_empty() {
+            live.append_logs(logs.into_iter().collect(), seq);
+        }
+    }
 }

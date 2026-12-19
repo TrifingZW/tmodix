@@ -52,6 +52,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "api",
+ "js-sys",
  "leptos",
  "leptos_meta",
  "leptos_router",

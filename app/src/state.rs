@@ -1,12 +1,11 @@
 use api::{
-    tmodloader::{CommandSpec, LogLine, PlayerSnapshot, ProcessStatus, ServerEvent},
+    tmodloader::{CommandSpec, LogLine, PlayerSnapshot, ProcessStatus},
     user::CurrentUser,
 };
 use leptos::prelude::*;
 
 /// 客户端日志显示上限
-#[allow(dead_code)]
-const MAX_CLIENT_LOGS: usize = 2000;
+pub(crate) const MAX_CLIENT_LOGS: usize = 2000;
 
 /// 认证状态
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +86,26 @@ pub enum ConnectionState {
     Closed,
 }
 
+/// 全局秒级时钟：驱动运行时长、重试倒计时等派生实时状态
+#[derive(Clone, Copy)]
+pub struct ClockStore {
+    pub now: RwSignal<i64>,
+}
+
+impl ClockStore {
+    pub fn new() -> Self {
+        Self {
+            now: RwSignal::new(now_timestamp()),
+        }
+    }
+}
+
+impl Default for ClockStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// SSE 实时数据存储
 #[derive(Clone, Copy)]
 pub struct LiveStore {
@@ -110,71 +129,54 @@ impl LiveStore {
         }
     }
 
-    /// 应用来自 SSE 的事件，按序号去重并限制日志缓冲
+    /// 使用服务端快照整体替换状态
     #[allow(dead_code)]
-    pub fn apply(&self, event: ServerEvent) {
-        match event {
-            ServerEvent::Snapshot {
-                seq,
-                status,
-                logs,
-                players,
-            } => {
-                let mut logs = logs;
-                if logs.len() > MAX_CLIENT_LOGS {
-                    let overflow = logs.len() - MAX_CLIENT_LOGS;
-                    logs.drain(..overflow);
-                }
-                self.seq.set(seq);
-                self.status.set(status);
-                self.logs.set(logs);
-                self.players.set(players);
-                self.loaded.set(true);
-            }
-            ServerEvent::Log {
-                seq,
-                timestamp,
-                stream,
-                text,
-            } => {
-                if seq <= self.seq.get_untracked() {
-                    return;
-                }
-                self.seq.set(seq);
-                self.logs.update(|logs| {
-                    logs.push(LogLine {
-                        seq,
-                        timestamp,
-                        stream,
-                        text,
-                    });
-                    if logs.len() > MAX_CLIENT_LOGS {
-                        let overflow = logs.len() - MAX_CLIENT_LOGS;
-                        logs.drain(..overflow);
-                    }
-                });
-            }
-            ServerEvent::Status {
-                seq,
-                status,
-            } => {
-                if seq <= self.seq.get_untracked() {
-                    return;
-                }
-                self.seq.set(seq);
-                self.status.set(status);
-            }
-            ServerEvent::Players {
-                seq,
-                players,
-            } => {
-                if seq <= self.seq.get_untracked() {
-                    return;
-                }
-                self.seq.set(seq);
-                self.players.set(players);
-            }
+    pub fn replace_snapshot(
+        &self,
+        seq: u64,
+        status: ProcessStatus,
+        mut logs: Vec<LogLine>,
+        players: PlayerSnapshot,
+    ) {
+        if logs.len() > MAX_CLIENT_LOGS {
+            let overflow = logs.len() - MAX_CLIENT_LOGS;
+            logs.drain(..overflow);
         }
+        self.seq.set(seq);
+        self.status.set(status);
+        self.logs.set(logs);
+        self.players.set(players);
+        self.loaded.set(true);
+    }
+
+    /// 更新进程状态
+    #[allow(dead_code)]
+    pub fn apply_status(&self, seq: u64, status: ProcessStatus) {
+        self.seq.update(|current| *current = (*current).max(seq));
+        self.status.set(status);
+    }
+
+    /// 更新玩家快照
+    #[allow(dead_code)]
+    pub fn apply_players(&self, seq: u64, players: PlayerSnapshot) {
+        self.seq.update(|current| *current = (*current).max(seq));
+        self.players.set(players);
+    }
+
+    /// 批量追加一帧内汇聚的日志
+    #[allow(dead_code)]
+    pub fn append_logs(&self, new_logs: Vec<LogLine>, seq: u64) {
+        if new_logs.is_empty() {
+            return;
+        }
+        self.logs.update(|logs| {
+            logs.extend(new_logs);
+            if logs.len() > MAX_CLIENT_LOGS {
+                let overflow = logs.len() - MAX_CLIENT_LOGS;
+                logs.drain(..overflow);
+            }
+        });
+        self.seq.update(|current| *current = (*current).max(seq));
     }
 
     pub fn reset(&self) {
@@ -273,37 +275,80 @@ pub fn handle_error(error: ServerFnError, feedback: &Feedback, auth: &AuthStore)
 
 /// 格式化时间（时:分:秒）
 pub fn format_time(timestamp: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp(timestamp)
-        .ok()
-        .and_then(|datetime| {
-            use time::macros::format_description;
-            datetime.format(&format_description!("[hour]:[minute]:[second]")).ok()
-        })
-        .unwrap_or_else(|| "--:--:--".to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(timestamp as f64 * 1000.0));
+        format!("{:02}:{:02}:{:02}", date.get_hours(), date.get_minutes(), date.get_seconds())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        time::OffsetDateTime::from_unix_timestamp(timestamp)
+            .ok()
+            .and_then(|datetime| {
+                use time::macros::format_description;
+                datetime.format(&format_description!("[hour]:[minute]:[second]")).ok()
+            })
+            .unwrap_or_else(|| "--:--:--".to_string())
+    }
 }
 
 /// 格式化日期时间（本地时区）
 pub fn format_datetime(timestamp: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp(timestamp)
-        .ok()
-        .map(|datetime| {
-            let offset = time::OffsetDateTime::now_local()
-                .map(|now| now.offset())
-                .unwrap_or(time::UtcOffset::UTC);
-            datetime.to_offset(offset)
-        })
-        .and_then(|datetime| {
-            use time::macros::format_description;
-            datetime
-                .format(&format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"))
-                .ok()
-        })
-        .unwrap_or_else(|| "未知".to_string())
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(timestamp as f64 * 1000.0));
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            date.get_full_year(),
+            date.get_month() + 1,
+            date.get_date(),
+            date.get_hours(),
+            date.get_minutes(),
+            date.get_seconds()
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        time::OffsetDateTime::from_unix_timestamp(timestamp)
+            .ok()
+            .map(|datetime| {
+                let offset = time::OffsetDateTime::now_local()
+                    .map(|now| now.offset())
+                    .unwrap_or(time::UtcOffset::UTC);
+                datetime.to_offset(offset)
+            })
+            .and_then(|datetime| {
+                use time::macros::format_description;
+                datetime
+                    .format(&format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"))
+                    .ok()
+            })
+            .unwrap_or_else(|| "未知".to_string())
+    }
 }
 
-/// 计算可读运行时长
+pub(crate) fn now_timestamp() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        (js_sys::Date::now() / 1000.0).floor() as i64
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        time::OffsetDateTime::now_utc().unix_timestamp()
+    }
+}
+
+/// 计算可读运行时长（以当前时间为准）
+#[allow(dead_code)]
 pub fn format_uptime(started_at: i64) -> String {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    format_uptime_at(started_at, now_timestamp())
+}
+
+/// 计算可读运行时长（由给定时间点计算，供响应式时钟驱动）
+pub fn format_uptime_at(started_at: i64, now: i64) -> String {
     let seconds = now.saturating_sub(started_at).max(0) as u64;
     let days = seconds / 86_400;
     let hours = (seconds % 86_400) / 3_600;

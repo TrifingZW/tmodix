@@ -18,11 +18,13 @@ leptos_router.workspace = true
 # 序列化
 serde_json.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # 时间
 time.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # 浏览器绑定
+js-sys.workspace = true
 send_wrapper.workspace = true
 wasm-bindgen.workspace = true
 web-sys.workspace = true

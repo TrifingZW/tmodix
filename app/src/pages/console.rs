@@ -50,13 +50,11 @@ pub fn ConsolePage() -> impl IntoView {
         }
 
         pending_send.set(true);
-        let live = live;
         let feedback = feedback;
         let auth = auth;
         leptos::task::spawn_local(async move {
             match api::tmodloader::send_raw_command(raw.clone()).await {
-                Ok(status) => {
-                    live.status.set(status);
+                Ok(_) => {
                     command.set(String::new());
                     if !is_sensitive_raw(&raw) {
                         history.update(|items| {

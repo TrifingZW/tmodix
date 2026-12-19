@@ -22,7 +22,7 @@ use crate::{
         CommandsPage, ConsolePage, DashboardPage, LoginPage, NotFound, PlayersPage, SettingsPage,
     },
     shell::ProtectedPage,
-    state::{AuthStore, CatalogStore, Feedback, LiveStore},
+    state::{AuthStore, CatalogStore, ClockStore, Feedback, LiveStore},
 };
 
 /// HTML 文档骨架，由服务端在 SSR 时渲染
@@ -53,10 +53,23 @@ pub fn App() -> impl IntoView {
     let live = LiveStore::new();
     let feedback = Feedback::new();
     let catalog = CatalogStore::new();
+    let clock = ClockStore::new();
     provide_context(auth);
     provide_context(live);
     provide_context(feedback);
     provide_context(catalog);
+    provide_context(clock);
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let now = clock.now;
+        if let Ok(handle) = set_interval_with_handle(
+            move || now.set(crate::state::now_timestamp()),
+            std::time::Duration::from_secs(1),
+        ) {
+            on_cleanup(move || handle.clear());
+        }
+    }
 
     view! {
         <Stylesheet id="leptos" href="/pkg/tmodix.css"/>

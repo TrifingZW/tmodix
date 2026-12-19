@@ -35,10 +35,11 @@ pub fn LoginPage() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match api::auth::login(username_value, password_value).await {
                 Ok(()) => match api::user::get_current_user().await {
-                    Ok(user) => {
+                    Ok(Some(user)) => {
                         auth.state.set(AuthState::Authenticated(user));
                         navigate("/", NavigateOptions::default());
                     }
+                    Ok(None) => error.set(Some("登录状态获取失败，请重试".to_string())),
                     Err(err) => error.set(Some(error_message(err))),
                 },
                 Err(err) => error.set(Some(error_message(err))),
