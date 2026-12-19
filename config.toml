@@ -23,15 +23,23 @@ key = "self_signed_certs/tmodix.key"
 
 # tModLoader 服务端路径与运行策略；路径留空表示未配置
 # server_dir 相对 config.toml 所在目录解析，executable 相对 server_dir 解析
+# Windows 直接启动 dotnet 与 tModLoader.dll，避免 .bat 脚本通过 start 脱离监管进程
 [tmodloader]
-server_dir = ""
-executable = ""
-args = []
+server_dir = "C:/Program Files (x86)/Steam/steamapps/common/tModLoader"
+executable = "dotnet/dotnet.exe"
+args = [
+    "tModLoader.dll",
+    "-server",
+    "-config",
+    "serverconfig.txt",
+    "-world",
+    "C:/Users/TrifingZW/Documents/My Games/Terraria/tModLoader/Worlds/开荒.wld",
+]
 auto_start = false
 restart_on_crash = true
 max_restart_attempts = 3
 restart_backoff_seconds = 5
 stop_timeout_seconds = 15
-startup_timeout_seconds = 30
+startup_timeout_seconds = 60
 players_refresh_seconds = 10
 console_buffer_lines = 2000
