@@ -5,7 +5,7 @@ Tmodix 是 tModLoader 服务器的后台管理工具，通过单页应用管理�
 ## 功能
 
 - 管理员登录、会话保持与路由保护。
-- 在 `config.toml` 中配置 tModLoader 服务器目录、启动程序与参数；不下载、更新或修改 tModLoader 应用文件。
+- 在 `config.toml` 中配置 tModLoader 服务器目录、启动程序与运行策略；在独立主导航页“服务器配置”（`/server-config`）中以结构化表单配置除 MOD 之外的全部服务端启动参数，由 Tmodix 生成运行期 `serverconfig` 与命令行参数；不下载、更新或修改 tModLoader 应用文件。
 - 启停 tModLoader 服务端进程，支持崩溃自动拉起、指数退避重试、优雅停止与强制结束进程树。
 - 实时控制台日志（SSE）、原始控制台命令输入与命令历史。
 - 指令能力目录：按规格将常用命令翻译为结构化表单；敏感参数使用密码输入并脱敏日志。
@@ -48,10 +48,13 @@ Tmodix 是 tModLoader 服务器的后台管理工具，通过单页应用管理�
   - 启用 TLS 时 `http_port` 用于 HTTP → HTTPS 重定向，且不能与 `https_port` 相同。
   - 开发构建的监听地址由 cargo-leptos 注入的 `LEPTOS_SITE_ADDR` 决定（其来源于 `Cargo.toml` 的 `site-addr`）。
 - `[server.tls]`：启用 TLS 时证书与私钥文件必须存在。
-- `[tmodloader]`：服务端目录与运行策略：
+- `[tmodloader]`：服务端目录、启动器参数与运行策略：
   - `server_dir` 相对 `config.toml` 所在目录解析，`executable` 相对 `server_dir` 解析；两者留空视为未配置。
+  - `launcher_args` 为传给启动程序的前置参数（如 `["tModLoader.dll", "-server"]`）；`extra_args` 为高级附加命令行参数，不能包含受管标志。
+  - `[tmodloader.server]` 保存“服务器配置”页维护的结构化参数（世界、存档目录、端口、人数、Steam、密码、语言、性能、旅途权限等）；旧版 `args` 在加载时按命令行与 `-config` 文件自动迁移到内存，首次保存后写回新结构。
+  - 每次启动前在配置目录的 `runtime/serverconfig.generated.txt` 原子生成服务端配置，并通过 `-config` 传入；Tmodix 不向 tModLoader 安装目录写入任何文件。密码只写入该配置文件（Unix 下权限 0600），不进入命令行、接口响应、日志或预览。
   - 其余字段控制自动启动、崩溃重启、重试上限、退避基数、停止/启动超时、玩家刷新间隔与控制台历史行数。
-  - 设置页只读展示当前生效配置，修改 `config.toml` 后需重启 Tmodix 生效。
+  - 设置页只读展示当前生效配置，修改 `config.toml` 后需重启 Tmodix 生效；结构化参数的保存即时写回 `config.toml`（保留注释并生成 `config.toml.bak`），在下次启动或重启 tModLoader 进程时生效。
 
 ### Windows 直接启动说明
 
@@ -61,17 +64,15 @@ Windows 上 `start-tModLoaderServer.bat` 内部通过 `start` 启动并立即脱
 [tmodloader]
 server_dir = "C:/Program Files (x86)/Steam/steamapps/common/tModLoader"
 executable = "dotnet/dotnet.exe"
-args = [
-    "tModLoader.dll",
-    "-server",
-    "-config",
-    "serverconfig.txt",
-    "-world",
-    "C:/Users/<用户名>/Documents/My Games/Terraria/tModLoader/Worlds/<世界名>.wld",
-]
+launcher_args = ["tModLoader.dll", "-server"]
+extra_args = []
+
+[tmodloader.server]
+world = "C:/Users/<用户名>/Documents/My Games/Terraria/tModLoader/Worlds/<世界名>.wld"
+# 其余世界、网络、服务端、性能与旅途权限参数在“服务器配置”页维护
 ```
 
-- `-config serverconfig.txt` 使用安装目录内的服务端配置，`-world` 指定完整 `.wld` 路径以实现无交互启动；省略 `-world` 时需在控制台中选择世界。
+- Tmodix 启动前会在配置目录的 `runtime/serverconfig.generated.txt` 生成服务端配置并通过 `-config` 传入；世界文件在“服务器配置”页或 `[tmodloader.server].world` 中填写完整 `.wld` 路径以实现无交互启动，未指定世界且未启用自动创建时需在控制台中选择。
 - 直接启动 `tModLoader.dll` 时不要添加 `-nosteam`：这会禁用 Steam 创意工坊 MOD，并可能重写 `Mods/enabled.json`。
 - Windows 下 Tmodix 以 UTF-16LE 写入服务端标准输入，以匹配 tModLoader 的控制台输入编码。
 
