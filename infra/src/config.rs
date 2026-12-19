@@ -561,10 +561,21 @@ pub fn persist_server_settings(
     let server_document = serialized
         .parse::<DocumentMut>()
         .map_err(|error| AppError::Config(format!("序列化服务端配置失败：{error}")))?;
-    let server_table = server_document.as_table().clone();
+    let mut server_table = server_document.as_table().clone();
+    reset_table_positions(&mut server_table);
     tmodloader.insert("server", Item::Table(server_table));
 
     write_atomic(path, &document.to_string(), true)
+}
+
+/// 清除从独立文档克隆的表位置，避免嵌套表被渲染到父表之前
+fn reset_table_positions(table: &mut Table) {
+    table.set_position(None);
+    for (_, item) in table.iter_mut() {
+        if let Item::Table(child) = item {
+            reset_table_positions(child);
+        }
+    }
 }
 
 fn string_array(values: &[String]) -> toml_edit::Array {
@@ -885,8 +896,10 @@ mod tests {
         assert!(written.contains("# 保留此注释"));
         assert!(!written.contains("\nargs ="));
         assert!(written.contains("launcher_args ="));
-        assert!(written.contains("launcher_args"));
-        assert!(written.contains("journey_permissions"));
+        assert!(!written.contains("\n[journey_permissions]"));
+        let server_pos = written.find("[tmodloader.server]").unwrap();
+        let journey_pos = written.find("[tmodloader.server.journey_permissions]").unwrap();
+        assert!(server_pos < journey_pos);
 
         let loaded = AppConfig::load_from(&path).unwrap();
         assert_eq!(loaded.tmodloader.server.port, 7001);

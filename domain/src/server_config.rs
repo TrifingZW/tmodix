@@ -64,6 +64,11 @@ pub struct JourneyPermissions {
 }
 
 impl JourneyPermissions {
+    /// 是否未设置任何权限项
+    pub fn is_empty(&self) -> bool {
+        !self.any_set()
+    }
+
     /// 是否存在已设置的权限项
     pub fn any_set(&self) -> bool {
         self.values().into_iter().any(|(_, value)| value.is_some())
@@ -155,6 +160,7 @@ pub struct ServerSettings {
     pub disableannouncementbox: bool,
     pub announcementboxrange: Option<i32>,
     // 旅途权限
+    #[serde(skip_serializing_if = "JourneyPermissions::is_empty")]
     pub journey_permissions: JourneyPermissions,
     // 透传的未识别 serverconfig 行（config.toml 维护）
     pub extra_config: Vec<String>,
@@ -350,7 +356,8 @@ pub enum ParamKind {
     Enum,
     TriState,
     Bool,
-    Path,
+    Directory,
+    File,
     Ip,
 }
 
@@ -404,8 +411,12 @@ fn text(key: &str, category: ParamCategory, label: &str, help: &str) -> ServerPa
     spec(key, category, label, help, ParamKind::Text, Vec::new(), "")
 }
 
-fn path(key: &str, category: ParamCategory, label: &str, help: &str) -> ServerParamSpec {
-    spec(key, category, label, help, ParamKind::Path, Vec::new(), "")
+fn directory(key: &str, category: ParamCategory, label: &str, help: &str) -> ServerParamSpec {
+    spec(key, category, label, help, ParamKind::Directory, Vec::new(), "")
+}
+
+fn file(key: &str, category: ParamCategory, label: &str, help: &str) -> ServerParamSpec {
+    spec(key, category, label, help, ParamKind::File, Vec::new(), "")
 }
 
 fn boolean(key: &str, category: ParamCategory, label: &str, help: &str) -> ServerParamSpec {
@@ -458,13 +469,13 @@ pub const LANGUAGE_CODES: [(&str, &str); 9] = [
 /// 全部受管参数的表单元数据目录
 pub fn server_param_specs() -> Vec<ServerParamSpec> {
     let mut specs = vec![
-        path(
+        file(
             "world",
             ParamCategory::World,
             "世界文件",
             "完整 .wld 路径，不要使用 .twld；相对路径按 server_dir 解析",
         ),
-        path(
+        directory(
             "worldpath",
             ParamCategory::World,
             "世界目录",
@@ -503,13 +514,13 @@ pub fn server_param_specs() -> Vec<ServerParamSpec> {
             Vec::new(),
             "未设置",
         ),
-        path(
+        directory(
             "savedirectory",
             ParamCategory::World,
             "存档基础目录（-savedirectory）",
             "仅命令行参数；tModLoader 会在末尾追加 /tModLoader；与精确存档目录二选一",
         ),
-        path(
+        directory(
             "tmlsavedirectory",
             ParamCategory::World,
             "精确存档目录（-tmlsavedirectory）",
@@ -596,7 +607,7 @@ pub fn server_param_specs() -> Vec<ServerParamSpec> {
             "tModLoader 控制台与提示使用的语言",
             &LANGUAGE_CODES,
         ),
-        path(
+        file(
             "banlist",
             ParamCategory::Server,
             "封禁列表文件",
@@ -972,6 +983,62 @@ fn parse_optional_u32(
     }
 }
 
+/// 根据世界目录与世界名称推导新世界文件路径
+pub fn derive_world_path(world_dir: &str, worldname: &str) -> Option<String> {
+    let dir = world_dir.trim().trim_end_matches(['/', '\\']);
+    let name = worldname.trim();
+    if dir.is_empty() || name.is_empty() || name.contains(['/', '\\']) {
+        return None;
+    }
+    Some(format!("{dir}/{name}.wld"))
+}
+
+/// 世界列表查询条件（空值表示未设置或使用默认位置）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WorldQuery {
+    pub worldpath: String,
+    pub savedirectory: String,
+    pub tmlsavedirectory: String,
+    pub current_world: String,
+}
+
+/// 发现到的世界文件
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldEntry {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: i64,
+    pub in_world_dir: bool,
+}
+
+/// 世界发现结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldListing {
+    pub world_dir: String,
+    pub world_dir_exists: bool,
+    pub worlds: Vec<WorldEntry>,
+}
+
+/// 目录/文件浏览条目
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathEntry {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: i64,
+}
+
+/// 目录/文件浏览结果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub directories: Vec<PathEntry>,
+    pub files: Vec<PathEntry>,
+    pub truncated: bool,
+}
+
 /// 校验问题级别
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1156,6 +1223,9 @@ pub fn validate_server_settings(settings: &ServerSettings) -> Vec<ValidationIssu
     check_text("world", &settings.world, Some(1024), &mut issues);
     check_text("worldpath", &settings.worldpath, Some(1024), &mut issues);
     check_text("worldname", &settings.worldname, Some(128), &mut issues);
+    if settings.worldname.contains(['/', '\\']) {
+        issues.push(ValidationIssue::error("worldname", "世界名称不能包含路径分隔符"));
+    }
     check_text("seed", &settings.seed, Some(128), &mut issues);
     check_text("savedirectory", &settings.savedirectory, Some(1024), &mut issues);
     check_text("tmlsavedirectory", &settings.tmlsavedirectory, Some(1024), &mut issues);
@@ -1979,6 +2049,27 @@ mod tests {
         let (_, issues) = field_map_to_settings(&bad, &base);
         assert!(issues.iter().any(|issue| issue.field == "port"));
         assert!(issues.iter().any(|issue| issue.field == "journey_permissions.godmode"));
+    }
+
+    #[test]
+    fn derives_new_world_path_safely() {
+        assert_eq!(
+            derive_world_path("C:/Saves/Worlds/", "MyWorld"),
+            Some("C:/Saves/Worlds/MyWorld.wld".to_string())
+        );
+        assert_eq!(derive_world_path("", "MyWorld"), None);
+        assert_eq!(derive_world_path("C:/Saves/Worlds", ""), None);
+        assert_eq!(derive_world_path("C:/Saves/Worlds", "a/b"), None);
+
+        let settings = ServerSettings {
+            worldname: "bad/name".to_string(),
+            ..ServerSettings::default()
+        };
+        assert!(
+            validate_server_settings(&settings)
+                .iter()
+                .any(|issue| issue.field == "worldname" && issue.severity == IssueSeverity::Error)
+        );
     }
 
     #[test]

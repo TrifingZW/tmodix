@@ -1,14 +1,16 @@
 //! 服务端启动配置的持久化、运行时同步与视图组装。
 
 use std::{
+    env, fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use domain::{
-    DomainError, IssueSeverity, PasswordAction, ServerConfigInput, ServerConfigView,
-    ServerSettings, ValidationIssue, build_launch_plan, render_server_config_lines,
-    validate_server_settings,
+    DomainError, IssueSeverity, PasswordAction, PathEntry, PathListing, ServerConfigInput,
+    ServerConfigView, ServerSettings, ValidationIssue, WorldEntry, WorldListing, WorldQuery,
+    build_launch_plan, render_server_config_lines, validate_server_settings,
 };
 use tokio::sync::Mutex;
 
@@ -125,6 +127,189 @@ impl ServerConfigService {
         &self.runtime_config_path
     }
 
+    /// 发现世界文件列表
+    pub async fn list_worlds(&self, query: WorldQuery) -> Result<WorldListing, AppError> {
+        let world_dir = self.resolve_world_dir(&query);
+        let world_dir_exists = world_dir.is_dir();
+        let mut worlds = Vec::new();
+
+        if world_dir_exists && let Ok(entries) = fs::read_dir(&world_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() || !is_wld_file(&path) {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                let name =
+                    path.file_stem().and_then(|name| name.to_str()).unwrap_or("未命名").to_string();
+                worlds.push(WorldEntry {
+                    name,
+                    path: path.to_string_lossy().into_owned(),
+                    size_bytes: metadata.len(),
+                    modified_at: modified_at(&metadata),
+                    in_world_dir: true,
+                });
+            }
+        }
+
+        // 当前配置的世界可能位于世界目录之外
+        if let Some(current) = resolve_config_path(&self.server_dir, &query.current_world)
+            && current.is_file()
+            && is_wld_file(&current)
+            && let Ok(metadata) = fs::metadata(&current)
+        {
+            let path = current.to_string_lossy().into_owned();
+            if !worlds.iter().any(|entry| same_path(&entry.path, &path)) {
+                worlds.push(WorldEntry {
+                    name: current
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("当前世界")
+                        .to_string(),
+                    path,
+                    size_bytes: metadata.len(),
+                    modified_at: modified_at(&metadata),
+                    in_world_dir: false,
+                });
+            }
+        }
+
+        worlds.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.path.cmp(&right.path))
+        });
+
+        Ok(WorldListing {
+            world_dir: world_dir.to_string_lossy().into_owned(),
+            world_dir_exists,
+            worlds,
+        })
+    }
+
+    /// 浏览目录（可选按扩展名过滤文件）
+    pub async fn browse_paths(
+        &self,
+        path: &str,
+        include_files: bool,
+        extensions: &[String],
+    ) -> Result<PathListing, AppError> {
+        if path.chars().any(char::is_control) {
+            return Err(DomainError::InvalidInput("路径不能包含控制字符".to_string()).into());
+        }
+
+        let start = if path.trim().is_empty() {
+            let server_dir = PathBuf::from(self.server_dir.trim());
+            if server_dir.is_dir() {
+                server_dir
+            } else {
+                env::current_dir()
+                    .map_err(|error| AppError::Internal(format!("无法获取当前目录：{error}")))?
+            }
+        } else {
+            resolve_config_path(&self.server_dir, path)
+                .ok_or_else(|| DomainError::InvalidInput("浏览路径不能为空".to_string()))?
+        };
+
+        let start = if start.is_file() {
+            start.parent().map(Path::to_path_buf).unwrap_or(start)
+        } else {
+            start
+        };
+        if !start.is_dir() {
+            return Err(DomainError::InvalidInput(format!(
+                "目录不存在或不可访问：{}",
+                start.display()
+            ))
+            .into());
+        }
+        let current = std::path::absolute(&start).unwrap_or(start);
+
+        let mut directories = Vec::new();
+        let mut files = Vec::new();
+        let mut truncated = false;
+        let entries = fs::read_dir(&current).map_err(|error| {
+            DomainError::InvalidInput(format!("无法读取目录 {}：{error}", current.display()))
+        })?;
+
+        for entry in entries.flatten() {
+            if directories.len() + files.len() >= 2000 {
+                truncated = true;
+                break;
+            }
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let entry_path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if metadata.is_dir() {
+                directories.push(PathEntry {
+                    name,
+                    path: entry_path.to_string_lossy().into_owned(),
+                    size_bytes: 0,
+                    modified_at: modified_at(&metadata),
+                });
+            } else if include_files && metadata.is_file() {
+                let extension = entry_path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                let allowed = extensions.is_empty()
+                    || extensions.iter().any(|allowed| {
+                        allowed.trim_start_matches('.').eq_ignore_ascii_case(&extension)
+                    });
+                if allowed {
+                    files.push(PathEntry {
+                        name,
+                        path: entry_path.to_string_lossy().into_owned(),
+                        size_bytes: metadata.len(),
+                        modified_at: modified_at(&metadata),
+                    });
+                }
+            }
+        }
+
+        directories.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        files.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.name.cmp(&right.name))
+        });
+
+        Ok(PathListing {
+            parent: current
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(|parent| parent.to_string_lossy().into_owned()),
+            path: current.to_string_lossy().into_owned(),
+            directories,
+            files,
+            truncated,
+        })
+    }
+
+    fn resolve_world_dir(&self, query: &WorldQuery) -> PathBuf {
+        if let Some(path) = resolve_config_path(&self.server_dir, &query.worldpath) {
+            return path;
+        }
+        if let Some(path) = resolve_config_path(&self.server_dir, &query.tmlsavedirectory) {
+            return path.join("Worlds");
+        }
+        let base = resolve_config_path(&self.server_dir, &query.savedirectory)
+            .unwrap_or_else(default_save_root);
+        base.join("tModLoader").join("Worlds")
+    }
+
     fn build_view(&self, inner: &Inner) -> ServerConfigView {
         let actual = &inner.settings;
         let mut settings = actual.clone();
@@ -165,6 +350,70 @@ impl ServerConfigService {
             effective_config_lines,
             issues,
         }
+    }
+}
+
+fn resolve_config_path(server_dir: &str, value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let path = Path::new(value);
+    if path.is_absolute() || server_dir.trim().is_empty() {
+        Some(path.to_path_buf())
+    } else {
+        Some(Path::new(server_dir.trim()).join(path))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn default_save_root() -> PathBuf {
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .map(|home| home.join("Documents").join("My Games").join("Terraria"))
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+#[cfg(target_os = "macos")]
+fn default_save_root() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support").join("Terraria"))
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn default_save_root() -> PathBuf {
+    env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME").map(PathBuf::from).map(|home| home.join(".local").join("share"))
+        })
+        .map(|base| base.join("Terraria"))
+        .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+fn is_wld_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("wld"))
+        .unwrap_or(false)
+}
+
+fn modified_at(metadata: &std::fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn same_path(left: &str, right: &str) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => Path::new(left) == Path::new(right),
     }
 }
 
@@ -330,6 +579,7 @@ mod tests {
         let persisted = fs::read_to_string(&path).unwrap();
         assert!(persisted.contains("password = \"secret-pass\""));
         assert!(persisted.contains("motd = \"hello\""));
+        assert!(!persisted.contains("journey_permissions"));
 
         // 过期修订号应返回冲突
         let conflict = service
@@ -361,6 +611,70 @@ mod tests {
         let reloaded = AppConfig::load_from(&path).unwrap();
         assert_eq!(reloaded.tmodloader.server.password, "secret-pass");
         assert_eq!(reloaded.tmodloader.server.port, 7002);
+
+        handle.shutdown(std::time::Duration::from_millis(50)).await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn lists_worlds_and_browses_paths() {
+        let root = env::temp_dir().join(format!("tmodix-worlds-{}", Uuid::new_v4()));
+        let worlds_dir = root.join("saves").join("Worlds");
+        let nested = worlds_dir.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(worlds_dir.join("Alpha.wld"), b"world-a").unwrap();
+        fs::write(worlds_dir.join("Beta.WLD"), b"world-b").unwrap();
+        fs::write(worlds_dir.join("notes.txt"), b"not a world").unwrap();
+        fs::write(nested.join("Nested.wld"), b"nested").unwrap();
+        let external = root.join("External.wld");
+        fs::write(&external, b"external").unwrap();
+
+        let config = AppConfig {
+            source_path: root.join("config.toml"),
+            tmodloader: crate::config::TmodloaderConfig {
+                server_dir: root.to_string_lossy().into_owned(),
+                runtime_dir: root.join("runtime"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let handle = TmodloaderHandle::spawn(config.tmodloader.clone());
+        let service = ServerConfigService::new(&config, handle.clone());
+
+        let listing = service
+            .list_worlds(WorldQuery {
+                worldpath: worlds_dir.to_string_lossy().into_owned(),
+                savedirectory: String::new(),
+                tmlsavedirectory: String::new(),
+                current_world: external.to_string_lossy().into_owned(),
+            })
+            .await
+            .unwrap();
+        assert!(listing.world_dir_exists);
+        let names: Vec<_> = listing.worlds.iter().map(|world| world.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Beta", "External"]);
+        assert!(listing.worlds[0].in_world_dir);
+        assert!(!listing.worlds[2].in_world_dir);
+        assert_eq!(listing.worlds[0].size_bytes, 7);
+
+        let browsed = service
+            .browse_paths(&worlds_dir.to_string_lossy(), true, &["wld".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(browsed.path, worlds_dir.to_string_lossy());
+        let directory_names: Vec<_> =
+            browsed.directories.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(directory_names, vec!["nested"]);
+        let file_names: Vec<_> = browsed.files.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(file_names, vec!["Alpha.wld", "Beta.WLD"]);
+        assert!(browsed.parent.is_some());
+
+        let dirs_only =
+            service.browse_paths(&worlds_dir.to_string_lossy(), false, &[]).await.unwrap();
+        assert!(dirs_only.files.is_empty());
+
+        let invalid = service.browse_paths("definitely-missing-dir", false, &[]).await;
+        assert!(invalid.is_err());
 
         handle.shutdown(std::time::Duration::from_millis(50)).await;
         fs::remove_dir_all(root).unwrap();

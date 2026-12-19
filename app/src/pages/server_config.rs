@@ -2,17 +2,27 @@ use std::collections::BTreeMap;
 
 use api::server_config::{
     IssueSeverity, ParamCategory, ParamKind, PasswordAction, ServerConfigInput, ServerConfigView,
-    ServerParamSpec, ServerSettings, ValidationIssue, field_map_to_settings, server_param_specs,
-    settings_to_field_map, validate_server_settings,
+    ServerParamSpec, ServerSettings, ValidationIssue, WorldListing, derive_world_path,
+    field_map_to_settings, server_param_specs, settings_to_field_map, validate_server_settings,
 };
 use api::tmodloader::ProcessState;
 use leptos::prelude::*;
 use ui::{
     Banner, BannerVariant, Button, ButtonVariant, Card, CardVariant, Dialog, DialogActions,
-    InputKind, ProgressIndicator, PropertyItem, PropertyList, SelectField, Switch, TextField,
+    Divider, EmptyState, IconName, InputKind, ListItem, ProgressIndicator, PropertyItem,
+    PropertyList, SelectField, Switch, TextField,
 };
 
-use crate::state::{AuthStore, Feedback, LiveStore, error_message, handle_error};
+#[cfg(target_arch = "wasm32")]
+use crate::state::report_async_error;
+use crate::{
+    path_picker::{PathPickerDialog, PickerMode, PickerRequest},
+    state::{
+        AuthStore, Feedback, LiveStore, error_message, format_bytes, format_datetime, handle_error,
+    },
+};
+#[cfg(target_arch = "wasm32")]
+use api::server_config::WorldQuery;
 
 #[derive(Clone)]
 struct FieldBinding {
@@ -32,6 +42,27 @@ struct ConfigUi {
     password_mode: RwSignal<String>,
     password_value: RwSignal<String>,
     confirm_restart: RwSignal<bool>,
+    world_mode: RwSignal<String>,
+    world_listing: RwSignal<Option<WorldListing>>,
+    world_loading: RwSignal<bool>,
+    world_error: RwSignal<Option<String>>,
+    world_search: RwSignal<String>,
+    picker: RwSignal<Option<PickerRequest>>,
+}
+
+fn find_binding<'a>(bindings: &'a [FieldBinding], key: &str) -> Option<&'a FieldBinding> {
+    bindings.iter().find(|binding| binding.spec.key == key)
+}
+
+fn binding_value(bindings: &[FieldBinding], key: &str) -> String {
+    find_binding(bindings, key).map(|binding| binding.value.get_untracked()).unwrap_or_default()
+}
+
+fn set_binding_value(bindings: &[FieldBinding], key: &str, value: impl Into<String>) {
+    if let Some(binding) = find_binding(bindings, key) {
+        binding.value.set(value.into());
+        binding.error.set(String::new());
+    }
 }
 
 fn apply_view(bindings: &[FieldBinding], ui: ConfigUi, view: ServerConfigView) {
@@ -47,6 +78,15 @@ fn apply_view(bindings: &[FieldBinding], ui: ConfigUi, view: ServerConfigView) {
     ui.password_set.set(view.password_set);
     ui.password_mode.set("keep".to_string());
     ui.password_value.set(String::new());
+    ui.world_search.set(String::new());
+    let world_mode = if view.settings.autocreate.is_some() {
+        "create"
+    } else if !view.settings.world.is_empty() {
+        "existing"
+    } else {
+        "interactive"
+    };
+    ui.world_mode.set(world_mode.to_string());
     ui.issues.set(view.issues.clone());
     ui.confirm_restart.set(false);
     ui.view.set(Some(view));
@@ -62,18 +102,12 @@ fn load_config(bindings: Vec<FieldBinding>, ui: ConfigUi, auth: AuthStore, feedb
     {
         leptos::task::spawn_local(async move {
             match api::server_config::get_server_config().await {
-                Ok(view) => apply_view(&bindings, ui, view),
+                Ok(view) => {
+                    apply_view(&bindings, ui, view);
+                    load_worlds(bindings, ui, auth, feedback);
+                }
                 Err(error) => {
-                    let message = error_message(error);
-                    if matches!(
-                        message.as_str(),
-                        "未提供授权令牌" | "无效的授权令牌" | "无权执行该操作"
-                    ) {
-                        auth.logout_local();
-                        feedback.show_error("会话已过期或无权操作，请重新登录");
-                    } else {
-                        feedback.show_error(message.clone());
-                    }
+                    let message = report_async_error(error, &auth, &feedback);
                     ui.load_error.set(Some(message));
                     ui.loading.set(false);
                 }
@@ -87,11 +121,122 @@ fn load_config(bindings: Vec<FieldBinding>, ui: ConfigUi, auth: AuthStore, feedb
     }
 }
 
+fn load_worlds(bindings: Vec<FieldBinding>, ui: ConfigUi, auth: AuthStore, feedback: Feedback) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let query = WorldQuery {
+            worldpath: binding_value(&bindings, "worldpath"),
+            savedirectory: binding_value(&bindings, "savedirectory"),
+            tmlsavedirectory: binding_value(&bindings, "tmlsavedirectory"),
+            current_world: binding_value(&bindings, "world"),
+        };
+        ui.world_loading.set(true);
+        ui.world_error.set(None);
+        ui.world_listing.set(None);
+        leptos::task::spawn_local(async move {
+            match api::server_config::list_worlds(query).await {
+                Ok(listing) => ui.world_listing.set(Some(listing)),
+                Err(error) => {
+                    let message = report_async_error(error, &auth, &feedback);
+                    ui.world_error.set(Some(message));
+                }
+            }
+            ui.world_loading.set(false);
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (bindings, ui, auth, feedback);
+    }
+}
+
+fn set_world_mode(bindings: &[FieldBinding], ui: ConfigUi, mode: &str) {
+    let previous = ui.world_mode.get_untracked();
+    ui.world_mode.set(mode.to_string());
+    match mode {
+        "create" => {
+            if binding_value(bindings, "autocreate").trim().is_empty() {
+                set_binding_value(bindings, "autocreate", "1");
+            }
+            if previous != "create" {
+                set_binding_value(bindings, "world", "");
+            }
+        }
+        "existing" | "manual" => {
+            set_binding_value(bindings, "autocreate", "");
+            if previous == "create" {
+                set_binding_value(bindings, "world", "");
+            }
+        }
+        "interactive" => {
+            set_binding_value(bindings, "autocreate", "");
+            set_binding_value(bindings, "world", "");
+        }
+        _ => {}
+    }
+}
+
 fn validate_form(
     bindings: &[FieldBinding],
     current: &ServerSettings,
     ui: ConfigUi,
 ) -> Option<(ServerSettings, PasswordAction)> {
+    let world_mode = ui.world_mode.get_untracked();
+    let mut local_errors: Vec<(&'static str, String)> = Vec::new();
+
+    match world_mode.as_str() {
+        "interactive" => {
+            set_binding_value(bindings, "world", "");
+            set_binding_value(bindings, "autocreate", "");
+        }
+        "existing" => {
+            set_binding_value(bindings, "autocreate", "");
+            if binding_value(bindings, "world").trim().is_empty() {
+                local_errors.push(("world", "请选择已有世界或切换世界模式".to_string()));
+            }
+        }
+        "manual" => {
+            set_binding_value(bindings, "autocreate", "");
+            if binding_value(bindings, "world").trim().is_empty() {
+                local_errors.push(("world", "请填写世界文件路径".to_string()));
+            }
+        }
+        "create" => {
+            if binding_value(bindings, "autocreate").trim().is_empty() {
+                local_errors.push(("autocreate", "请选择世界大小".to_string()));
+            }
+            let worldname = binding_value(bindings, "worldname");
+            let world = binding_value(bindings, "world");
+            if worldname.trim().is_empty() {
+                if world.trim().is_empty() {
+                    local_errors
+                        .push(("worldname", "请填写新世界名称或指定已有世界文件路径".to_string()));
+                }
+            } else {
+                let worldpath = binding_value(bindings, "worldpath");
+                let base = if !worldpath.trim().is_empty() {
+                    worldpath.trim().to_string()
+                } else {
+                    ui.world_listing
+                        .get_untracked()
+                        .map(|listing| listing.world_dir)
+                        .unwrap_or_default()
+                };
+                if let Some(derived) = derive_world_path(&base, &worldname) {
+                    set_binding_value(bindings, "world", derived);
+                } else {
+                    set_binding_value(bindings, "world", "");
+                    local_errors.push((
+                        "world",
+                        "无法推导世界文件路径，请检查世界目录或刷新世界列表".to_string(),
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+
     let map: BTreeMap<String, String> = bindings
         .iter()
         .filter(|binding| binding.spec.key != "password")
@@ -121,17 +266,23 @@ fn validate_form(
     for binding in bindings {
         binding.error.set(String::new());
     }
-    let mut has_error = password_error.is_some();
+    let mut has_error = !local_errors.is_empty() || password_error.is_some();
+    for (key, message) in &local_errors {
+        if let Some(binding) = find_binding(bindings, key) {
+            binding.error.set(message.clone());
+        }
+        issues.push(ValidationIssue::error(*key, message.clone()));
+    }
     for issue in &issues {
         if issue.severity == IssueSeverity::Error {
             has_error = true;
-            if let Some(binding) = bindings.iter().find(|binding| binding.spec.key == issue.field) {
+            if let Some(binding) = find_binding(bindings, &issue.field) {
                 binding.error.set(issue.message.clone());
             }
         }
     }
     if let Some(message) = password_error {
-        if let Some(binding) = bindings.iter().find(|binding| binding.spec.key == "password") {
+        if let Some(binding) = find_binding(bindings, "password") {
             binding.error.set(message.clone());
         }
         issues.push(ValidationIssue::error("password", message));
@@ -166,6 +317,7 @@ fn save_config(
         password_action,
     };
     let expected_revision = current.revision;
+    let world_bindings = bindings.clone();
     ui.saving.set(Some(if restart_after {
         "restart"
     } else {
@@ -197,6 +349,7 @@ fn save_config(
                     "配置已保存，下次启动服务器时生效".to_string()
                 };
                 apply_view(&bindings, ui, view);
+                load_worlds(world_bindings, ui, auth, feedback);
                 if let Some(message) = error_text {
                     feedback.show_error(message);
                 } else {
@@ -211,12 +364,104 @@ fn save_config(
     });
 }
 
-fn render_input_field(binding: FieldBinding, disabled: bool) -> AnyView {
+fn open_picker(
+    key: &str,
+    label: String,
+    mode: PickerMode,
+    extensions: Vec<String>,
+    current_value: String,
+    ui: ConfigUi,
+) {
+    let mut start = current_value.trim().to_string();
+    if start.is_empty() {
+        start = match key {
+            "banlist" => ui.view.get_untracked().map(|view| view.server_dir).unwrap_or_default(),
+            _ => ui
+                .world_listing
+                .get_untracked()
+                .map(|listing| listing.world_dir)
+                .unwrap_or_default(),
+        };
+    }
+    ui.picker.set(Some(PickerRequest {
+        target_key: key.to_string(),
+        title: format!("选择{label}"),
+        mode,
+        extensions,
+        start_path: start,
+    }));
+}
+
+fn render_path_field(
+    spec: ServerParamSpec,
+    value: RwSignal<String>,
+    error: RwSignal<String>,
+    mode: PickerMode,
+    extensions: Vec<String>,
+    ui: ConfigUi,
+    disabled: bool,
+) -> AnyView {
+    let ServerParamSpec {
+        key,
+        label,
+        help,
+        placeholder,
+        ..
+    } = spec;
+    let browse_label = label.clone();
+    let browse_key = key.clone();
+    let browse_enabled = !disabled;
+    let browse = Callback::new(move |_| {
+        if browse_enabled {
+            open_picker(
+                &browse_key,
+                browse_label.clone(),
+                mode,
+                extensions.clone(),
+                value.get_untracked(),
+                ui,
+            );
+        }
+    });
+    let label_for_input = label.clone();
+    let help_for_input = help;
+
+    view! {
+        <div class="tm-path-field-row">
+            {move || {
+                let message = error.get();
+                view! {
+                    <TextField
+                        label=label_for_input.clone()
+                        value=value
+                        kind=InputKind::Text
+                        error=message
+                        help=help_for_input.clone()
+                        placeholder=placeholder.clone()
+                        disabled=disabled
+                    />
+                }
+            }}
+            <Button
+                variant=ButtonVariant::Outlined
+                disabled=disabled
+                on_click=browse
+            >
+                "浏览…"
+            </Button>
+        </div>
+    }
+    .into_any()
+}
+
+fn render_input_field(binding: FieldBinding, ui: ConfigUi, disabled: bool) -> AnyView {
     let FieldBinding {
         spec,
         value,
         error,
     } = binding;
+    let path_spec = spec.clone();
+    let key = spec.key;
     let label = spec.label;
     let help = spec.help;
     let placeholder = spec.placeholder;
@@ -242,6 +487,7 @@ fn render_input_field(binding: FieldBinding, disabled: bool) -> AnyView {
                 error.set(String::new());
             });
             let label_for_switch = label.clone();
+            let error_signal = error;
             view! {
                 <div class="tm-stack tm-stack--tight">
                     <div class="tm-switch-row">
@@ -256,7 +502,7 @@ fn render_input_field(binding: FieldBinding, disabled: bool) -> AnyView {
                     {(!help.is_empty())
                         .then(|| view! { <span class="tm-body-small tm-muted">{help}</span> })}
                     {move || {
-                        let message = error.get();
+                        let message = error_signal.get();
                         (!message.is_empty())
                             .then(|| view! { <span class="tm-text-field__error">{message}</span> })
                     }}
@@ -313,7 +559,24 @@ fn render_input_field(binding: FieldBinding, disabled: bool) -> AnyView {
             }
             .into_any()
         }
-        ParamKind::Text | ParamKind::Path | ParamKind::Ip | ParamKind::Password => view! {
+        ParamKind::Directory => render_path_field(
+            path_spec,
+            value,
+            error,
+            PickerMode::Directory,
+            Vec::new(),
+            ui,
+            disabled,
+        ),
+        ParamKind::File => {
+            let extensions = match key.as_str() {
+                "world" => vec!["wld".to_string()],
+                "banlist" => vec!["txt".to_string()],
+                _ => Vec::new(),
+            };
+            render_path_field(path_spec, value, error, PickerMode::File, extensions, ui, disabled)
+        }
+        ParamKind::Ip | ParamKind::Text | ParamKind::Password => view! {
             {move || {
                 let message = error.get();
                 view! {
@@ -392,6 +655,292 @@ fn render_password_control(ui: ConfigUi, error: RwSignal<String>, disabled: bool
     .into_any()
 }
 
+fn render_world_section(
+    bindings: Vec<FieldBinding>,
+    ui: ConfigUi,
+    disabled: bool,
+    refresh_worlds: Callback<()>,
+) -> AnyView {
+    let mode_bindings = bindings.clone();
+    let set_mode_buttons = move || {
+        let current = ui.world_mode.get();
+        [
+            ("existing", "选择已有世界"),
+            ("create", "新建世界"),
+            ("interactive", "启动时选择"),
+            ("manual", "手动路径"),
+        ]
+        .into_iter()
+        .map(|(mode, label)| {
+            let active = current == mode;
+            let mode_bindings = mode_bindings.clone();
+            let on_click = Callback::new(move |_| set_world_mode(&mode_bindings, ui, mode));
+            view! {
+                <Button
+                    variant=if active {
+                        ButtonVariant::Tonal
+                    } else {
+                        ButtonVariant::Text
+                    }
+                    on_click=on_click
+                >
+                    {label}
+                </Button>
+            }
+        })
+        .collect_view()
+    };
+
+    let storage_bindings = bindings.clone();
+    let content_bindings = bindings;
+    let content = move || {
+        let mode = ui.world_mode.get();
+        let bindings = content_bindings.clone();
+        match mode.as_str() {
+            "existing" => render_world_picker(&bindings, ui, refresh_worlds).into_any(),
+            "create" => {
+                let field = |key: &str| {
+                    find_binding(&bindings, key)
+                        .cloned()
+                        .map(|binding| render_input_field(binding, ui, disabled))
+                };
+                let world_value = find_binding(&bindings, "world")
+                    .map(|binding| binding.value)
+                    .unwrap_or_else(|| RwSignal::new(String::new()));
+                view! {
+                    <div class="tm-stack tm-stack--tight">
+                        <Banner
+                            variant=BannerVariant::Info
+                            message="填写世界名称后会自动推导并写入 .wld 路径；启动时若目标文件不存在则自动创建世界。"
+                                .to_string()
+                        />
+                        {field("worldname")}
+                        {field("seed")}
+                        {field("difficulty")}
+                        {field("autocreate")}
+                        <div class="tm-stack tm-stack--tight">
+                            <span class="tm-label-medium">"将创建的世界文件"</span>
+                            <div class="tm-code-block">
+                                {move || {
+                                    let path = world_value.get();
+                                    if path.is_empty() {
+                                        "（填写世界名称与世界目录后自动生成）".to_string()
+                                    } else {
+                                        path
+                                    }
+                                }}
+                            </div>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            }
+            "manual" => {
+                let world_field = find_binding(&bindings, "world")
+                    .cloned()
+                    .map(|binding| render_input_field(binding, ui, disabled));
+                view! {
+                    <div class="tm-stack tm-stack--tight">
+                        <Banner
+                            variant=BannerVariant::Info
+                            message="手动路径适合位于世界目录之外的 .wld 文件；会覆盖自动推导的世界路径。"
+                                .to_string()
+                        />
+                        {world_field}
+                    </div>
+                }
+                .into_any()
+            }
+            _ => view! {
+                <Banner
+                    variant=BannerVariant::Info
+                    message="启动后 tModLoader 将在控制台请求选择世界；可改用“选择已有世界”或“新建世界”实现无交互启动。"
+                        .to_string()
+                />
+            }
+            .into_any(),
+        }
+    };
+
+    let storage_fields = ["worldpath", "worldrollbackstokeep", "savedirectory", "tmlsavedirectory"]
+        .into_iter()
+        .filter_map(|key| {
+            find_binding(&storage_bindings, key)
+                .cloned()
+                .map(|binding| render_input_field(binding, ui, disabled))
+        })
+        .collect_view();
+
+    view! {
+        <Card
+            variant=CardVariant::Outlined
+            title=ParamCategory::World.label().to_string()
+            subtitle=ParamCategory::World.description().to_string()
+        >
+            <div class="tm-stack">
+                <span class="tm-label-medium">"世界来源"</span>
+                <div class="tm-cluster">{set_mode_buttons}</div>
+                {content}
+                <Divider/>
+                <span class="tm-label-medium">"存档与回滚"</span>
+                <div class="tm-stack tm-stack--tight">{storage_fields}</div>
+            </div>
+        </Card>
+    }
+    .into_any()
+}
+
+fn render_world_picker(
+    bindings: &[FieldBinding],
+    ui: ConfigUi,
+    refresh_worlds: Callback<()>,
+) -> AnyView {
+    let world_binding = match find_binding(bindings, "world") {
+        Some(binding) => binding.clone(),
+        None => {
+            return view! { <Banner variant=BannerVariant::Error message="缺少世界字段绑定".to_string()/> }
+                .into_any();
+        }
+    };
+    let selected_world = world_binding.value;
+    let selected_error = world_binding.error;
+
+    view! {
+        <div class="tm-stack tm-stack--tight">
+            {move || {
+                ui.world_error
+                    .get()
+                    .map(|error| view! { <Banner variant=BannerVariant::Error message=error/> })
+            }}
+            {move || {
+                let Some(listing) = ui.world_listing.get() else {
+                    if ui.world_loading.get() {
+                        return view! {
+                            <ProgressIndicator label="正在扫描世界文件…".to_string()/>
+                        }
+                        .into_any();
+                    }
+                    return ().into_any();
+                };
+                let exists_warning = (!listing.world_dir_exists)
+                    .then(|| {
+                        view! {
+                            <Banner
+                                variant=BannerVariant::Warning
+                                message="世界目录不存在；可调整世界目录、刷新，或切换为新建世界 / 手动路径。"
+                                    .to_string()
+                            />
+                        }
+                    });
+                view! {
+                    <div class="tm-stack tm-stack--tight">
+                        <div class="tm-cluster">
+                            <span class="tm-body-small tm-muted">"世界目录："</span>
+                            <span class="tm-code">{listing.world_dir}</span>
+                        </div>
+                        {exists_warning}
+                    </div>
+                }
+                .into_any()
+            }}
+            <div class="tm-cluster">
+                <TextField
+                    label="搜索世界".to_string()
+                    value=ui.world_search
+                    placeholder="按世界名称或路径筛选".to_string()
+                />
+                <Button
+                    variant=ButtonVariant::Tonal
+                    loading=ui.world_loading.get()
+                    disabled=ui.world_loading.get()
+                    on_click=Callback::new(move |_| refresh_worlds.run(()))
+                >
+                    "刷新世界列表"
+                </Button>
+            </div>
+            {move || {
+                let Some(listing) = ui.world_listing.get() else {
+                    return ().into_any();
+                };
+                let selected = selected_world.get();
+                let keyword = ui.world_search.get().trim().to_lowercase();
+                let worlds: Vec<_> = listing
+                    .worlds
+                    .into_iter()
+                    .filter(|world| {
+                        keyword.is_empty()
+                            || world.name.to_lowercase().contains(&keyword)
+                            || world.path.to_lowercase().contains(&keyword)
+                    })
+                    .collect();
+                if worlds.is_empty() {
+                    return view! {
+                        <EmptyState
+                            title="没有找到世界文件".to_string()
+                            message="在世界目录中没有匹配的 .wld 文件；可刷新、新建世界或切换为手动路径。"
+                                .to_string()
+                            icon=IconName::Console
+                        />
+                    }
+                    .into_any();
+                }
+                view! {
+                    <div class="tm-list">
+                        {worlds
+                            .into_iter()
+                            .map(|world| {
+                                let path = world.path.clone();
+                                let is_selected = selected == world.path;
+                                let click_world = world_binding.clone();
+                                let on_click = Callback::new(move |_| {
+                                    click_world.value.set(path.clone());
+                                    click_world.error.set(String::new());
+                                });
+                                let suffix = if world.in_world_dir { "" } else { " · 世界目录外" };
+                                let description = format!(
+                                    "{} · {} · {}{}",
+                                    world.path,
+                                    format_bytes(world.size_bytes),
+                                    format_datetime(world.modified_at),
+                                    suffix
+                                );
+                                view! {
+                                    <ListItem
+                                        title=world.name
+                                        description=description
+                                        selected=is_selected
+                                        on_click=on_click
+                                    />
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }
+                .into_any()
+            }}
+            <div class="tm-stack tm-stack--tight">
+                <span class="tm-label-medium">"当前选中的世界文件"</span>
+                <div class="tm-code-block">
+                    {move || {
+                        let path = selected_world.get();
+                        if path.is_empty() {
+                            "（尚未选择）".to_string()
+                        } else {
+                            path
+                        }
+                    }}
+                </div>
+                {move || {
+                    let message = selected_error.get();
+                    (!message.is_empty())
+                        .then(|| view! { <span class="tm-text-field__error">{message}</span> })
+                }}
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
 /// 服务器配置页（独立主导航项）
 #[component]
 pub fn ServerConfigPage() -> impl IntoView {
@@ -418,12 +967,68 @@ pub fn ServerConfigPage() -> impl IntoView {
         password_mode: RwSignal::new("keep".to_string()),
         password_value: RwSignal::new(String::new()),
         confirm_restart: RwSignal::new(false),
+        world_mode: RwSignal::new("interactive".to_string()),
+        world_listing: RwSignal::new(None),
+        world_loading: RwSignal::new(false),
+        world_error: RwSignal::new(None),
+        world_search: RwSignal::new(String::new()),
+        picker: RwSignal::new(None),
     };
 
     load_config(bindings.clone(), ui, auth, feedback);
 
-    let retry_bindings = bindings.clone();
-    let retry = Callback::new(move |_| load_config(retry_bindings.clone(), ui, auth, feedback));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let effect_bindings = bindings.clone();
+        Effect::new(move |_| {
+            if ui.world_mode.get() != "create" {
+                return;
+            }
+            let worldname = find_binding(&effect_bindings, "worldname")
+                .map(|binding| binding.value.get())
+                .unwrap_or_default();
+            let worldpath = find_binding(&effect_bindings, "worldpath")
+                .map(|binding| binding.value.get())
+                .unwrap_or_default();
+            let base = if !worldpath.trim().is_empty() {
+                worldpath.trim().to_string()
+            } else {
+                ui.world_listing.get().map(|listing| listing.world_dir).unwrap_or_default()
+            };
+            if worldname.trim().is_empty() {
+                return;
+            }
+            if let Some(derived) = derive_world_path(&base, &worldname) {
+                if binding_value(&effect_bindings, "world") != derived {
+                    set_binding_value(&effect_bindings, "world", derived);
+                }
+            } else if !binding_value(&effect_bindings, "world").is_empty() {
+                set_binding_value(&effect_bindings, "world", "");
+            }
+        });
+    }
+
+    let retry_config_bindings = bindings.clone();
+    let retry = Callback::new(move |_| {
+        load_config(retry_config_bindings.clone(), ui, auth, feedback);
+    });
+
+    let world_refresh_bindings = bindings.clone();
+    let refresh_worlds = Callback::new(move |_| {
+        load_worlds(world_refresh_bindings.clone(), ui, auth, feedback);
+    });
+
+    let pick_bindings = bindings.clone();
+    let on_pick = Callback::new(move |(key, path): (String, String)| {
+        let bindings = pick_bindings.clone();
+        if let Some(binding) = find_binding(&bindings, &key) {
+            binding.value.set(path);
+            binding.error.set(String::new());
+        }
+        if matches!(key.as_str(), "worldpath" | "savedirectory" | "tmlsavedirectory") {
+            load_worlds(bindings, ui, auth, feedback);
+        }
+    });
 
     let save_bindings = bindings.clone();
     let save_click = Callback::new(move |_| {
@@ -496,28 +1101,38 @@ pub fn ServerConfigPage() -> impl IntoView {
                 let category_views = ParamCategory::ALL
                     .into_iter()
                     .map(|category| {
-                        let fields = view_bindings
-                            .iter()
-                            .filter(|binding| binding.spec.category == category)
-                            .cloned()
-                            .map(|binding| {
-                                if binding.spec.key == "password" {
-                                    let error = binding.error;
-                                    render_password_control(ui, error, false)
-                                } else {
-                                    render_input_field(binding, false)
-                                }
-                            })
-                            .collect_view();
+                        if category == ParamCategory::World {
+                            render_world_section(
+                                view_bindings.clone(),
+                                ui,
+                                false,
+                                refresh_worlds,
+                            )
+                        } else {
+                            let fields = view_bindings
+                                .iter()
+                                .filter(|binding| binding.spec.category == category)
+                                .cloned()
+                                .map(|binding| {
+                                    if binding.spec.key == "password" {
+                                        let error = binding.error;
+                                        render_password_control(ui, error, false)
+                                    } else {
+                                        render_input_field(binding, ui, false)
+                                    }
+                                })
+                                .collect_view();
 
-                        view! {
-                            <Card
-                                variant=CardVariant::Outlined
-                                title=category.label().to_string()
-                                subtitle=category.description().to_string()
-                            >
-                                <div class="tm-stack">{fields}</div>
-                            </Card>
+                            view! {
+                                <Card
+                                    variant=CardVariant::Outlined
+                                    title=category.label().to_string()
+                                    subtitle=category.description().to_string()
+                                >
+                                    <div class="tm-stack">{fields}</div>
+                                </Card>
+                            }
+                            .into_any()
                         }
                     })
                     .collect_view();
@@ -713,6 +1328,8 @@ pub fn ServerConfigPage() -> impl IntoView {
                 }
                 .into_any()
             }}
+
+            <PathPickerDialog request=ui.picker on_select=on_pick/>
         </div>
     }
 }

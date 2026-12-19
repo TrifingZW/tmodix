@@ -263,14 +263,20 @@ pub fn error_message(error: ServerFnError) -> String {
 
 /// 统一处理 Server Function 错误与登录态失效
 pub fn handle_error(error: ServerFnError, feedback: &Feedback, auth: &AuthStore) {
+    report_async_error(error, auth, feedback);
+}
+
+/// 处理异步请求错误并返回提取后的错误文本
+pub fn report_async_error(error: ServerFnError, auth: &AuthStore, feedback: &Feedback) -> String {
     let message = error_message(error);
     if matches!(message.as_str(), "未提供授权令牌" | "无效的授权令牌" | "无权执行该操作")
     {
         auth.logout_local();
         feedback.show_error("会话已过期或无权操作，请重新登录");
     } else {
-        feedback.show_error(message);
+        feedback.show_error(message.clone());
     }
+    message
 }
 
 /// 格式化时间（时:分:秒）
@@ -326,6 +332,22 @@ pub fn format_datetime(timestamp: i64) -> String {
                     .ok()
             })
             .unwrap_or_else(|| "未知".to_string())
+    }
+}
+
+/// 格式化文件大小
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 

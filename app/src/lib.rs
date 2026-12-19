@@ -5,6 +5,7 @@
 mod command_form;
 mod live;
 mod pages;
+mod path_picker;
 mod shell;
 mod state;
 
