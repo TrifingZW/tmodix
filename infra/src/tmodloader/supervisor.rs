@@ -7,6 +7,7 @@ use std::{
 use domain::{
     ConsoleSnapshot, DomainError, LogLine, LogStream, ParseStatus, Player, PlayerSnapshot,
     PlayerSource, ProcessState, ProcessStatus, Readiness, ServerEvent,
+    command::{normalize_console_line, parse_player_line, parse_players_summary},
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -24,8 +25,8 @@ use crate::{
     },
 };
 
-/// 广播通道容量
-const BROADCAST_CAPACITY: usize = 1024;
+/// 广播通道容量：需覆盖 tModLoader 启动阶段的大量日志输出
+const BROADCAST_CAPACITY: usize = 16_384;
 /// 稳定运行后重置重试计数的等待时间
 const STABLE_RESET_SECONDS: u64 = 60;
 /// 发送 save 与 exit 之间的间隔
@@ -86,7 +87,6 @@ enum StopPhase {
 }
 
 struct PendingPlayers {
-    expected: Option<usize>,
     collected: Vec<String>,
     deadline: Instant,
     source: PlayerSource,
@@ -99,6 +99,7 @@ struct Actor {
     events: broadcast::Sender<ServerEvent>,
     proc_tx: mpsc::Sender<ProcessEvent>,
     log_writer: ConsoleLog,
+    generation: u64,
     seq: u64,
     status: ProcessStatus,
     logs: VecDeque<LogLine>,
@@ -132,6 +133,7 @@ impl TmodloaderHandle {
             events: events.clone(),
             proc_tx,
             log_writer: ConsoleLog::new(),
+            generation: 0,
             seq: 0,
             status: ProcessStatus::default(),
             logs: VecDeque::new(),
@@ -335,12 +337,17 @@ impl Actor {
     async fn handle_process_event(&mut self, event: ProcessEvent) {
         match event {
             ProcessEvent::Output {
+                generation,
                 stream,
                 text,
-            } => self.handle_output(stream, text),
+            } if generation == self.generation => self.handle_output(stream, text),
             ProcessEvent::Exited {
+                generation,
                 code,
-            } => self.handle_exit(code).await,
+            } if generation == self.generation => {
+                self.handle_exit(code).await;
+            }
+            _ => {}
         }
     }
 
@@ -431,7 +438,6 @@ impl Actor {
         if text.trim().eq_ignore_ascii_case("playing") {
             if self.status.state == ProcessState::Running && self.pending_players.is_none() {
                 self.pending_players = Some(PendingPlayers {
-                    expected: None,
                     collected: Vec::new(),
                     deadline: Instant::now() + Duration::from_millis(PLAYER_QUERY_TIMEOUT_MS),
                     source: PlayerSource::CommandResult,
@@ -464,7 +470,6 @@ impl Actor {
         }
         self.emit_log(LogStream::System, "> playing".to_string());
         self.pending_players = Some(PendingPlayers {
-            expected: None,
             collected: Vec::new(),
             deadline: Instant::now() + Duration::from_millis(PLAYER_QUERY_TIMEOUT_MS),
             source: PlayerSource::ManualRefresh,
@@ -505,7 +510,9 @@ impl Actor {
         self.start_deadline =
             Some(Instant::now() + Duration::from_secs(self.config.startup_timeout_seconds));
 
-        match spawn_process(&self.config, self.proc_tx.clone()).await {
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        match spawn_process(&self.config, generation, self.proc_tx.clone()).await {
             Ok((pid, stdin)) => {
                 self.process = Some(ProcessHandle {
                     stdin,
@@ -566,12 +573,7 @@ impl Actor {
 
         process
             .stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|error| AppError::Process(format!("写入控制台失败：{error}")))?;
-        process
-            .stdin
-            .write_all(b"\n")
+            .write_all(&encode_console_line(line))
             .await
             .map_err(|error| AppError::Process(format!("写入控制台失败：{error}")))?;
         process
@@ -789,7 +791,6 @@ impl Actor {
                     Some(now + Duration::from_secs(self.config.players_refresh_seconds));
             } else {
                 self.pending_players = Some(PendingPlayers {
-                    expected: None,
                     collected: Vec::new(),
                     deadline: now + Duration::from_millis(PLAYER_QUERY_TIMEOUT_MS),
                     source: PlayerSource::Polled,
@@ -843,36 +844,25 @@ impl Actor {
             return;
         }
 
-        let clean = domain::strip_ansi(line).trim().to_string();
+        let clean = normalize_console_line(line);
         let action = {
             let Some(pending) = self.pending_players.as_mut() else {
                 return;
             };
 
-            if let Some(count) = parse_players_header(&clean) {
-                if count == 0 {
-                    Some(Vec::new())
-                } else {
-                    pending.expected = Some(count);
-                    pending.collected.clear();
-                    None
-                }
-            } else if clean.to_ascii_lowercase().contains("no players currently playing") {
-                Some(Vec::new())
-            } else if let Some(expected) = pending.expected {
-                if clean.is_empty() {
-                    None
-                } else {
-                    pending.collected.push(clean);
-                    (pending.collected.len() >= expected).then(|| pending.collected.clone())
-                }
+            if let Some(count) = parse_players_summary(&clean) {
+                let success = pending.collected.len() == count;
+                Some((pending.collected.clone(), success))
             } else {
+                if let Some(name) = parse_player_line(&clean) {
+                    pending.collected.push(name);
+                }
                 None
             }
         };
 
-        if let Some(names) = action {
-            self.complete_players(names, true);
+        if let Some((names, success)) = action {
+            self.complete_players(names, success);
         }
     }
 
@@ -1030,19 +1020,30 @@ impl Actor {
     }
 }
 
-fn parse_players_header(line: &str) -> Option<usize> {
-    if !line.contains("players currently playing") {
-        return None;
+/// 按平台编码控制台输入行
+///
+/// Windows 上 tModLoader 将 `Console.InputEncoding` 设为 `Encoding.Unicode`（UTF-16LE），
+/// 其余平台为 UTF-8。
+fn encode_console_line(line: &str) -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        let mut bytes = Vec::with_capacity(line.len() * 2 + 4);
+        for unit in line.encode_utf16().chain("\r\n".encode_utf16()) {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
     }
 
-    line.split_whitespace().next()?.parse::<usize>().ok()
+    #[cfg(not(windows))]
+    {
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.push(b'\n');
+        bytes
+    }
 }
 
 fn looks_ready(line: &str) -> bool {
-    let lower = line.to_ascii_lowercase();
-    lower.contains("server started")
-        || lower.contains("listening on port")
-        || lower.contains("server is running")
+    line.to_ascii_lowercase().contains("server started")
 }
 
 fn stream_label(stream: LogStream) -> &'static str {
@@ -1080,6 +1081,7 @@ mod tests {
             events,
             proc_tx,
             log_writer: ConsoleLog::new(),
+            generation: 0,
             seq: 0,
             status: ProcessStatus::default(),
             logs: VecDeque::new(),
@@ -1121,16 +1123,15 @@ mod tests {
             ..PlayerSnapshot::default()
         };
         actor.pending_players = Some(PendingPlayers {
-            expected: None,
             collected: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(1),
             source: PlayerSource::Polled,
             waiter: None,
         });
 
-        actor.feed_player_line("\u{1b}[32m2 players currently playing:\u{1b}[0m");
-        actor.feed_player_line("  Alice");
-        actor.feed_player_line("  Bob");
+        actor.feed_player_line("\u{1b}[32m: Alice (127.0.0.1:5000)\u{1b}[0m");
+        actor.feed_player_line("Bob (127.0.0.1:5001)");
+        actor.feed_player_line("2 players connected.");
 
         assert!(actor.pending_players.is_none());
         assert_eq!(
@@ -1147,14 +1148,13 @@ mod tests {
         assert_eq!(actor.players.parse_status, ParseStatus::Ok);
 
         actor.pending_players = Some(PendingPlayers {
-            expected: None,
             collected: Vec::new(),
             deadline: Instant::now() + Duration::from_secs(1),
             source: PlayerSource::ManualRefresh,
             waiter: None,
         });
-        actor.feed_player_line("2 players currently playing:");
-        actor.complete_players(Vec::new(), false);
+        actor.feed_player_line("Alice (127.0.0.1:5000)");
+        actor.feed_player_line("2 players connected.");
 
         assert_eq!(actor.players.parse_status, ParseStatus::Failed);
         assert_eq!(actor.players.players.len(), 2);
@@ -1163,10 +1163,20 @@ mod tests {
     #[test]
     fn recognizes_ready_and_player_header_lines() {
         assert!(looks_ready("Server started"));
-        assert!(looks_ready("Listening on port 7777"));
+        assert!(!looks_ready("Listening on port 7777"));
         assert!(!looks_ready("Loading mods..."));
-        assert_eq!(parse_players_header("0 players currently playing:"), Some(0));
-        assert_eq!(parse_players_header("3 players currently playing:"), Some(3));
-        assert_eq!(parse_players_header("other line"), None);
+        assert_eq!(parse_players_summary(": No players connected."), Some(0));
+        assert_eq!(parse_players_summary("1 player connected."), Some(1));
+        assert_eq!(parse_players_summary("3 players connected."), Some(3));
+        assert_eq!(parse_players_summary("other line"), None);
+    }
+
+    #[test]
+    fn encodes_console_input_for_platform() {
+        let encoded = encode_console_line("help");
+        #[cfg(windows)]
+        assert_eq!(encoded, b"h\0e\0l\0p\0\r\0\n\0");
+        #[cfg(not(windows))]
+        assert_eq!(encoded, b"help\n");
     }
 }

@@ -330,20 +330,6 @@ pub fn builtin_commands() -> Vec<CommandSpec> {
         }
     }
 
-    fn integer_arg(key: &str, label: &str, help: &str, min: i64, max: i64) -> ArgSpec {
-        ArgSpec {
-            key: key.to_string(),
-            label: label.to_string(),
-            help: Some(help.to_string()),
-            kind: ArgKind::Integer {
-                min,
-                max,
-            },
-            required: true,
-            default: None,
-        }
-    }
-
     fn player_arg() -> ArgSpec {
         ArgSpec {
             key: "player".to_string(),
@@ -379,25 +365,6 @@ pub fn builtin_commands() -> Vec<CommandSpec> {
             None,
         ),
         spec(
-            "autosave",
-            "服务器",
-            "自动保存",
-            "开启或关闭服务器自动保存。",
-            "autosave",
-            vec![ArgSpec {
-                key: "enabled".to_string(),
-                label: "启用自动保存".to_string(),
-                help: Some("开启时发送 true，关闭时发送 false".to_string()),
-                kind: ArgKind::Boolean {
-                    style: BoolStyle::Literal,
-                },
-                required: true,
-                default: Some(ArgValue::Boolean(true)),
-            }],
-            DangerLevel::Mutating,
-            None,
-        ),
-        spec(
             "help",
             "服务器",
             "查看命令帮助",
@@ -430,22 +397,72 @@ pub fn builtin_commands() -> Vec<CommandSpec> {
         spec(
             "maxplayers",
             "服务器",
-            "最大玩家数",
-            "设置服务器允许同时在线的最大玩家数量。",
+            "查询最大玩家数",
+            "查询当前服务器允许同时在线的最大玩家数量。",
             "maxplayers",
-            vec![integer_arg("count", "最大人数", "范围 1 到 255", 1, 255)],
-            DangerLevel::Mutating,
+            vec![],
+            DangerLevel::Safe,
             None,
         ),
         spec(
             "port",
             "服务器",
-            "监听端口",
-            "修改服务器监听端口（下一次启动或重新绑定后生效）。",
+            "查询监听端口",
+            "查询当前服务器监听端口。",
             "port",
-            vec![integer_arg("port", "端口", "范围 1 到 65535", 1, 65535)],
+            vec![],
+            DangerLevel::Safe,
+            None,
+        ),
+        spec(
+            "say",
+            "服务器",
+            "发送广播消息",
+            "向所有在线玩家发送一条聊天消息。",
+            "say",
+            vec![text_arg("message", "消息内容", "最长 256 个字符", 256)],
+            DangerLevel::Safe,
+            None,
+        ),
+        spec(
+            "version",
+            "服务器",
+            "查看版本",
+            "输出服务端版本信息。",
+            "version",
+            vec![],
+            DangerLevel::Safe,
+            None,
+        ),
+        spec(
+            "time",
+            "世界",
+            "查看游戏时间",
+            "输出当前世界的游戏内时间。",
+            "time",
+            vec![],
+            DangerLevel::Safe,
+            None,
+        ),
+        spec(
+            "seed",
+            "世界",
+            "查看世界种子",
+            "输出当前世界的种子。",
+            "seed",
+            vec![],
+            DangerLevel::Safe,
+            None,
+        ),
+        spec(
+            "settle",
+            "世界",
+            "平衡液体",
+            "让世界中的液体重新平衡。",
+            "settle",
+            vec![],
             DangerLevel::Mutating,
-            Some("修改监听端口会改变服务器连接端口，确认继续？"),
+            None,
         ),
         password,
         spec(
@@ -516,30 +533,59 @@ pub fn find_command<'a>(specs: &'a [CommandSpec], id: &str) -> Option<&'a Comman
     specs.iter().find(|spec| spec.id == id)
 }
 
-/// 解析 `playing` 输出文本列表，返回玩家名称集合
-pub fn parse_playing_output(lines: &[String]) -> Option<Vec<String>> {
-    let mut iter = lines
-        .iter()
-        .map(|line| strip_ansi(line).trim().to_string())
-        .filter(|line| !line.is_empty());
-
-    let header = iter.find(|line| line.contains("players currently playing"))?;
-    let count = header.split_whitespace().next().and_then(|value| value.parse::<usize>().ok())?;
-
-    if count == 0 {
-        return Some(Vec::new());
+/// 规范化控制台输出行：移除 ANSI、首尾空白与命令提示符前缀
+pub fn normalize_console_line(line: &str) -> String {
+    let stripped = strip_ansi(line);
+    let mut current = stripped.trim();
+    while let Some(rest) = current.strip_prefix(": ") {
+        current = rest.trim();
     }
+    current.to_string()
+}
+
+/// 解析 `playing` 输出中的玩家行：`玩家名 (远端地址)`
+pub fn parse_player_line(line: &str) -> Option<String> {
+    let clean = normalize_console_line(line);
+    if !clean.ends_with(')') {
+        return None;
+    }
+    let (name, remote) = clean.rsplit_once(" (")?;
+    let remote = remote.strip_suffix(')')?;
+    if name.trim().is_empty() || !remote.contains(':') {
+        return None;
+    }
+    Some(name.trim().to_string())
+}
+
+/// 解析 `playing` 输出中的汇总行
+///
+/// 官方输出为 `No players connected.`、`1 player connected.` 或 `N players connected.`。
+pub fn parse_players_summary(line: &str) -> Option<usize> {
+    let clean = normalize_console_line(line).to_ascii_lowercase();
+    if clean.starts_with("no players connected") {
+        return Some(0);
+    }
+    if clean.contains("player connected") || clean.contains("players connected") {
+        return clean.split_whitespace().next()?.parse::<usize>().ok();
+    }
+    None
+}
+
+/// 解析 `playing` 完整输出文本列表，返回玩家名称集合
+pub fn parse_playing_output(lines: &[String]) -> Option<Vec<String>> {
+    let normalized: Vec<String> = lines
+        .iter()
+        .map(|line| normalize_console_line(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let summary_index =
+        normalized.iter().rposition(|line| parse_players_summary(line).is_some())?;
+    let count = parse_players_summary(&normalized[summary_index])?;
 
     let mut players = Vec::with_capacity(count);
-    for line in iter {
-        let name = line
-            .trim_start_matches(|c: char| c == '-' || c == '*' || c == '>' || c.is_whitespace())
-            .trim()
-            .to_string();
-        if name.is_empty() {
-            continue;
-        }
-        if players.len() < count {
+    for line in &normalized[..summary_index] {
+        if let Some(name) = parse_player_line(line) {
             players.push(name);
         }
     }
@@ -596,29 +642,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn validates_integer_enum_and_boolean_arguments() {
-        let specs = builtin_commands();
-        let maxplayers = find_command(&specs, "maxplayers").unwrap();
-        assert_eq!(
-            build_command(maxplayers, &values(&[("count", ArgValue::Integer(16))])).unwrap(),
-            "maxplayers 16"
-        );
-        assert!(build_command(maxplayers, &values(&[("count", ArgValue::Integer(0))])).is_err());
-
-        let autosave = find_command(&specs, "autosave").unwrap();
-        assert_eq!(
-            build_command(autosave, &values(&[("enabled", ArgValue::Boolean(false))])).unwrap(),
-            "autosave false"
-        );
-
-        let enum_spec = CommandSpec {
-            id: "time-test".to_string(),
-            category: "世界".to_string(),
+    fn test_spec(id: &str, command: &str, args: Vec<ArgSpec>) -> CommandSpec {
+        CommandSpec {
+            id: id.to_string(),
+            category: "测试".to_string(),
             title: "测试".to_string(),
             description: String::new(),
-            command: "time".to_string(),
-            args: vec![ArgSpec {
+            command: command.to_string(),
+            args,
+            confirm: None,
+            danger: DangerLevel::Safe,
+            availability: Availability::Running,
+            sensitive: false,
+        }
+    }
+
+    #[test]
+    fn validates_integer_enum_and_boolean_arguments() {
+        let integer_spec = test_spec(
+            "count-test",
+            "maxplayers",
+            vec![ArgSpec {
+                key: "count".to_string(),
+                label: "最大人数".to_string(),
+                help: None,
+                kind: ArgKind::Integer {
+                    min: 1,
+                    max: 255,
+                },
+                required: true,
+                default: None,
+            }],
+        );
+        assert_eq!(
+            build_command(&integer_spec, &values(&[("count", ArgValue::Integer(16))])).unwrap(),
+            "maxplayers 16"
+        );
+        assert!(build_command(&integer_spec, &values(&[("count", ArgValue::Integer(0))])).is_err());
+
+        let boolean_spec = test_spec(
+            "flag-test",
+            "setflag",
+            vec![ArgSpec {
+                key: "enabled".to_string(),
+                label: "启用".to_string(),
+                help: None,
+                kind: ArgKind::Boolean {
+                    style: BoolStyle::Literal,
+                },
+                required: true,
+                default: None,
+            }],
+        );
+        assert_eq!(
+            build_command(&boolean_spec, &values(&[("enabled", ArgValue::Boolean(false))]))
+                .unwrap(),
+            "setflag false"
+        );
+
+        let enum_spec = test_spec(
+            "time-test",
+            "time",
+            vec![ArgSpec {
                 key: "mode".to_string(),
                 label: "模式".to_string(),
                 help: None,
@@ -628,11 +713,7 @@ mod tests {
                 required: true,
                 default: None,
             }],
-            confirm: None,
-            danger: DangerLevel::Safe,
-            availability: Availability::Running,
-            sensitive: false,
-        };
+        );
         assert_eq!(
             build_command(&enum_spec, &values(&[("mode", ArgValue::Enum("day".into()))])).unwrap(),
             "time day"
@@ -678,17 +759,21 @@ mod tests {
 
     #[test]
     fn parses_playing_output_variants() {
-        let empty = vec!["0 players currently playing:".to_string()];
+        let empty = vec![": No players connected.".to_string()];
         assert_eq!(parse_playing_output(&empty), Some(vec![]));
 
+        let one = vec![": Alice (127.0.0.1:5000)".to_string(), "1 player connected.".to_string()];
+        assert_eq!(parse_playing_output(&one), Some(vec!["Alice".into()]));
+
         let two = vec![
-            "\u{1b}[32m2 players currently playing:\u{1b}[0m".to_string(),
-            "  Alice".to_string(),
-            "  Bob".to_string(),
+            "\u{1b}[32m: Alice (127.0.0.1:5000)\u{1b}[0m".to_string(),
+            "Bob (127.0.0.1:5001)".to_string(),
+            "2 players connected.".to_string(),
         ];
         assert_eq!(parse_playing_output(&two), Some(vec!["Alice".into(), "Bob".into()]));
 
-        let malformed = vec!["2 players currently playing:".to_string(), "  Alice".to_string()];
+        let malformed =
+            vec!["Alice (127.0.0.1:5000)".to_string(), "2 players connected.".to_string()];
         assert_eq!(parse_playing_output(&malformed), None);
         assert_eq!(parse_playing_output(&["unexpected".to_string()]), None);
     }

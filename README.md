@@ -53,6 +53,28 @@ Tmodix 是 tModLoader 服务器的后台管理工具，通过单页应用管理�
   - 其余字段控制自动启动、崩溃重启、重试上限、退避基数、停止/启动超时、玩家刷新间隔与控制台历史行数。
   - 设置页只读展示当前生效配置，修改 `config.toml` 后需重启 Tmodix 生效。
 
+### Windows 直接启动说明
+
+Windows 上 `start-tModLoaderServer.bat` 内部通过 `start` 启动并立即脱离进程，Tmodix 无法捕获其输出或管理其进程树；应直接配置 tModLoader 目录内的本地 `dotnet` 与 `tModLoader.dll`：
+
+```toml
+[tmodloader]
+server_dir = "C:/Program Files (x86)/Steam/steamapps/common/tModLoader"
+executable = "dotnet/dotnet.exe"
+args = [
+    "tModLoader.dll",
+    "-server",
+    "-config",
+    "serverconfig.txt",
+    "-world",
+    "C:/Users/<用户名>/Documents/My Games/Terraria/tModLoader/Worlds/<世界名>.wld",
+]
+```
+
+- `-config serverconfig.txt` 使用安装目录内的服务端配置，`-world` 指定完整 `.wld` 路径以实现无交互启动；省略 `-world` 时需在控制台中选择世界。
+- 直接启动 `tModLoader.dll` 时不要添加 `-nosteam`：这会禁用 Steam 创意工坊 MOD，并可能重写 `Mods/enabled.json`。
+- Windows 下 Tmodix 以 UTF-16LE 写入服务端标准输入，以匹配 tModLoader 的控制台输入编码。
+
 ## 安全与缓存
 
 - 所有管理与 SSE 接口校验管理员会话；状态变更请求对 Cookie 鉴权执行同源校验；登录失败按用户名基础节流。

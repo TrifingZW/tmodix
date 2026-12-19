@@ -18,11 +18,13 @@ const MAX_LINE_BYTES: usize = 16 * 1024;
 pub(crate) enum ProcessEvent {
     /// 输出一行文本
     Output {
+        generation: u64,
         stream: LogStream,
         text: String,
     },
     /// 进程退出
     Exited {
+        generation: u64,
         code: Option<i32>,
     },
 }
@@ -30,6 +32,7 @@ pub(crate) enum ProcessEvent {
 /// 启动 tModLoader 子进程
 pub(crate) async fn spawn_process(
     config: &TmodloaderConfig,
+    generation: u64,
     event_tx: tokio::sync::mpsc::Sender<ProcessEvent>,
 ) -> Result<(u32, ChildStdin), AppError> {
     let executable = Path::new(&config.executable);
@@ -70,14 +73,13 @@ pub(crate) async fn spawn_process(
         .take()
         .ok_or_else(|| AppError::Process("无法获取 tModLoader 标准错误".to_string()))?;
 
-    let stdout_task = tokio::spawn(read_pipe(stdout, LogStream::Stdout, event_tx.clone()));
-    let stderr_task = tokio::spawn(read_pipe(stderr, LogStream::Stderr, event_tx.clone()));
+    tokio::spawn(read_pipe(stdout, LogStream::Stdout, generation, event_tx.clone()));
+    tokio::spawn(read_pipe(stderr, LogStream::Stderr, generation, event_tx.clone()));
     tokio::spawn(async move {
         let code = child.wait().await.ok().and_then(|status| status.code());
-        let _ = stdout_task.await;
-        let _ = stderr_task.await;
         let _ = event_tx
             .send(ProcessEvent::Exited {
+                generation,
                 code,
             })
             .await;
@@ -110,8 +112,12 @@ fn build_command(executable: &Path, extension: &str, args: &[String]) -> Command
     command
 }
 
-async fn read_pipe<R>(pipe: R, stream: LogStream, event_tx: tokio::sync::mpsc::Sender<ProcessEvent>)
-where
+async fn read_pipe<R>(
+    pipe: R,
+    stream: LogStream,
+    generation: u64,
+    event_tx: tokio::sync::mpsc::Sender<ProcessEvent>,
+) where
     R: tokio::io::AsyncRead + Unpin,
 {
     let mut reader = BufReader::new(pipe);
@@ -150,7 +156,7 @@ where
 
         if eof {
             if !buffer.is_empty() {
-                emit_output(&buffer, stream, &event_tx).await;
+                emit_output(&buffer, stream, generation, &event_tx).await;
             }
             break;
         }
@@ -158,7 +164,7 @@ where
         reader.consume(used);
 
         if completed {
-            if !emit_output(&buffer, stream, &event_tx).await {
+            if !emit_output(&buffer, stream, generation, &event_tx).await {
                 break;
             }
             buffer.clear();
@@ -170,11 +176,13 @@ where
 async fn emit_output(
     buffer: &[u8],
     stream: LogStream,
+    generation: u64,
     event_tx: &tokio::sync::mpsc::Sender<ProcessEvent>,
 ) -> bool {
     let text = sanitize_output(&String::from_utf8_lossy(buffer));
     event_tx
         .send(ProcessEvent::Output {
+            generation,
             stream,
             text,
         })
@@ -239,7 +247,7 @@ mod tests {
 
         let (mut writer, reader) = tokio::io::duplex(8192);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<ProcessEvent>(8);
-        let task = tokio::spawn(read_pipe(reader, LogStream::Stdout, tx));
+        let task = tokio::spawn(read_pipe(reader, LogStream::Stdout, 1, tx));
 
         let huge = vec![b'x'; MAX_LINE_BYTES * 2 + 16];
         writer.write_all(&huge).await.unwrap();

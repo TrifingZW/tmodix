@@ -126,7 +126,7 @@ pub async fn send_raw_command(command: String) -> Result<ProcessStatus, ServerFn
 }
 
 /// 按能力目录校验参数并执行命令
-#[server]
+#[server(input = server_fn::codec::Json)]
 pub async fn execute_capability(
     command_id: String,
     args: BTreeMap<String, ArgValue>,
